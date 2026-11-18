@@ -601,6 +601,7 @@ export async function exportPdf(xmlString, opts = {}) {
       lineBreak: opts.lineBreak,
       fontSize: opts.fontSize,
       forceLight: true,
+      yield: false,
       fixedDo: !!opts.fixedDo,
       transposeSemitones: Number(opts.transposeSemitones) || 0,
     })

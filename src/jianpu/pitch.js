@@ -2,6 +2,7 @@ import { select } from "d3-selection";
 import { asArray, getParseCache, normalizeScore } from "./parse.js";
 import {
   appendOctaveDots,
+  centeredDigitBox,
   lowerOctaveDotCount,
   upperOctaveDotCount,
 } from "./glyphs.js";
@@ -184,13 +185,7 @@ function updateNotePitch(parent, cx, cy, number, metrics, LAYER, ink, underlineN
     const lift =
       accidental === "#" ? metrics.accidentalDy : metrics.naturalDy;
     digitSel.text(digit);
-    let digitLeft = -metrics.bodySize * 0.3;
-    try {
-      const extent = digitSel.node().getExtentOfChar(0);
-      digitLeft = extent.x;
-    } catch {
-      /* fallback */
-    }
+    const digitLeft = centeredDigitBox(digit, metrics.bodySize, metrics).x;
     host
       .append("text")
       .attr("class", "jianpu-accidental")

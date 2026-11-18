@@ -915,7 +915,11 @@ function getViewportWidth(svgElement) {
  */
 export function resolveScoreWidth(svgElement, options = {}, contentMinWidth = 0) {
   if (options.width) return options.width;
-  const viewportW = getViewportWidth(svgElement);
+  const parentW = svgElement?.isConnected
+    ? svgElement.parentElement?.clientWidth || 0
+    : 0;
+  const viewportW =
+    parentW || Number(options.viewportWidth) || getViewportWidth(svgElement);
   return Math.max(viewportW, contentMinWidth, 1);
 }
 

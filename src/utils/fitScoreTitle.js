@@ -1,3 +1,5 @@
+import { measureScoreTextWidth } from './scoreTextMeasure.js'
+
 /** 曲名左右留白，避免贴着画布边缘被裁切 */
 export const SCORE_TITLE_EDGE_PAD = 8
 
@@ -6,6 +8,15 @@ export function scoreTitleMaxWidth(canvasWidth) {
   const w = Number(canvasWidth)
   if (!(w > 0)) return 1
   return Math.max(1, w - 2 * SCORE_TITLE_EDGE_PAD)
+}
+
+function directText(textEl) {
+  if (!textEl?.childNodes) return ''
+  let value = ''
+  for (const node of textEl.childNodes) {
+    if (node.nodeType === 3) value += node.textContent || ''
+  }
+  return value
 }
 
 /**
@@ -23,7 +34,16 @@ export function fitScoreTitle(textEl, opts) {
   if (!(fontSize > 0) || !(maxWidth > 0) || !Number.isFinite(baseline)) {
     return unchanged
   }
-  const measured = Number(textEl?.getComputedTextLength?.()) || 0
+  let measured = Number(textEl?.getComputedTextLength?.()) || 0
+  if (!(measured > 0)) {
+    const visible = directText(textEl)
+    if (visible) {
+      measured = measureScoreTextWidth(visible, {
+        fontSize,
+        fontWeight: textEl.getAttribute?.('font-weight') || '',
+      })
+    }
+  }
   if (!(measured > maxWidth + 0.5)) return unchanged
   const fitted = Math.floor(fontSize * (maxWidth / measured) * 100) / 100
   if (!(fitted > 0) || fitted >= fontSize) return unchanged

@@ -1,8 +1,11 @@
 import { select } from "d3-selection";
+import {
+  measureCenteredGlyphBox,
+  measureScoreTextWidth,
+} from "../utils/scoreTextMeasure.js";
 import { asArray, textOf } from "./parse.js";
 
 const d3 = { select };
-const textWidthCache = new Map();
 
 function themeColor(name, fallback) {
   if (typeof document === "undefined") return fallback;
@@ -126,20 +129,27 @@ export function primaryLyricText(note) {
   return textOf(primary?.text) || textOf(primary) || "";
 }
 
-/** 用临时 SVG text 测量宽度；按字号/字重缓存 */
+/** 唱名宽度。host 保留给旧调用，测量走独立的隐藏文字，不碰曲谱 SVG。 */
 export function measureTextWidth(host, text, attrs = {}) {
-  if (!text) return 0;
-  const key = `${attrs.fontSize || ""}|${attrs.fontWeight || ""}|${text}`;
-  const cached = textWidthCache.get(key);
-  if (cached != null) return cached;
-  const t = host.append("text").attr("visibility", "hidden");
-  if (attrs.fontSize != null) t.attr("font-size", attrs.fontSize);
-  if (attrs.fontWeight != null) t.attr("font-weight", attrs.fontWeight);
-  t.text(String(text));
-  const w = t.node()?.getComputedTextLength?.() || String(text).length * 8;
-  t.remove();
-  textWidthCache.set(key, w);
-  return w;
+  void host;
+  return measureScoreTextWidth(text, attrs);
+}
+
+/** 居中唱名的字框。正文字号用 metrics 里的字框，其余字号按 16px 比例退回。 */
+export function centeredDigitBox(text, fontSize, metrics) {
+  const size = Number(fontSize) || metrics?.bodySize || 16;
+  const scale = size / 16;
+  const sameBody = metrics && size === metrics.bodySize;
+  const fallback = {
+    x: -size * 0.3,
+    y: sameBody ? -metrics.digitBoxAscent : -18.5 * scale,
+    width: size * 0.6,
+    height: sameBody
+      ? metrics.digitBoxAscent + metrics.digitBoxDescent
+      : 23 * scale,
+  };
+  if (!text) return fallback;
+  return measureCenteredGlyphBox(text, size, fallback);
 }
 
 /** 中文单字标准槽宽：小节线/终止符/延音/默认四分音符共用，不扫描全曲歌词 */
@@ -428,13 +438,7 @@ export function appendNoteNumber(parent, cx, cy, number, metrics, LAYER) {
     accidental === "#" ? metrics.accidentalDy : metrics.naturalDy;
   noteText.text(digit);
 
-  let digitLeft = -metrics.bodySize * 0.3;
-  try {
-    const extent = noteText.node().getExtentOfChar(0);
-    digitLeft = extent.x;
-  } catch {
-    /* keep fallback */
-  }
+  const digitLeft = centeredDigitBox(digit, metrics.bodySize, metrics).x;
 
   d3.select(parent)
     .append("text")
@@ -448,39 +452,12 @@ export function appendNoteNumber(parent, cx, cy, number, metrics, LAYER) {
   return noteText;
 }
 
-/** 唱名墨水盒子（相对基线原点）；量不到时用 metrics 回退。 */
+/** 唱名墨水盒子（相对基线原点）；读文字内容后走缓存，不在曲谱上量尺寸。 */
 function noteGlyphBox(textSel, metrics) {
-  const fallback = {
-    x: -metrics.bodySize * 0.3,
-    y: -metrics.noteAscent,
-    width: metrics.bodySize * 0.6,
-    height: metrics.noteAscent + metrics.noteDescent,
-  };
   const node = textSel?.node?.();
-  if (!node) return fallback;
-  try {
-    const box = node.getBBox();
-    if (box && box.width > 0 && box.height > 0) {
-      return { x: box.x, y: box.y, width: box.width, height: box.height };
-    }
-  } catch {
-    /* 未插入文档 */
-  }
-  try {
-    const n = Math.max(1, node.getNumberOfChars?.() || 1);
-    const first = node.getExtentOfChar(0);
-    const last = node.getExtentOfChar(n - 1);
-    const x = first.x;
-    const y = Math.min(first.y, last.y);
-    const right = last.x + last.width;
-    const bottom = Math.max(first.y + first.height, last.y + last.height);
-    if (right > x && bottom > y) {
-      return { x, y, width: right - x, height: bottom - y };
-    }
-  } catch {
-    /* keep fallback */
-  }
-  return fallback;
+  const text = node?.textContent || "";
+  const fontSize = Number(node?.getAttribute?.("font-size")) || metrics.bodySize;
+  return centeredDigitBox(text, fontSize, metrics);
 }
 
 /**

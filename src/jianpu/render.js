@@ -30,6 +30,8 @@ import {
   underlineCount,
   underlineLayerY,
   upperOctaveDotCount,
+  centeredDigitBox,
+  measureTextWidth,
 } from "./glyphs.js";
 import {
   applyColumnNaturalWidths,
@@ -62,7 +64,7 @@ import {
   widenLyricSpans,
 } from "./layout.js";
 import { appendTempoNote, drawScoreMeta, extractMeta, findMeasureMetronome } from "./meta.js";
-import { note2number, setPitchPaint } from "./pitch.js";
+import { note2number } from "./pitch.js";
 import {
   appendCoda,
   appendJumpText,
@@ -75,6 +77,55 @@ import {
 } from "./repeats.js";
 
 const d3 = { select };
+
+export class StaleScoreRender extends Error {
+  constructor() {
+    super("score render cancelled");
+    this.name = "StaleScoreRender";
+  }
+}
+
+function nextPaintFrame() {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(finish);
+    }
+    // 后台标签会暂停动画帧。超时后继续画，避免切谱停在半截。
+    setTimeout(finish, 50);
+  });
+}
+
+function scoreStillCurrent(options) {
+  return typeof options.isCurrent !== "function" || options.isCurrent();
+}
+
+/** 离屏树在结尾 getBBox 前挂进文档一次。 */
+function attachDraftSvg(svgElement) {
+  if (!svgElement || svgElement.isConnected || typeof document === "undefined") {
+    return;
+  }
+  const host = document.createElement("div");
+  host.dataset.scoreDraft = "true";
+  host.setAttribute("aria-hidden", "true");
+  const width = svgElement.getAttribute("width") || "1";
+  Object.assign(host.style, {
+    position: "fixed",
+    left: "-10000px",
+    top: "0",
+    width: `${width}px`,
+    overflow: "visible",
+    pointerEvents: "none",
+    opacity: "0",
+  });
+  host.appendChild(svgElement);
+  document.body.appendChild(host);
+}
 
 export function showParseError(svgElement, err) {
   const message = err?.message || "文件可能不完整或格式无效";
@@ -108,7 +159,7 @@ export function applyFirstColumnHeaderH(svgElement, headerH) {
   return true;
 }
 
-export function jianpu(musicJson, svgElement, options = {}) {
+export async function jianpu(musicJson, svgElement, options = {}) {
   const ink = options.forceLight
     ? "#1C1C1E"
     : scoreInk();
@@ -206,7 +257,6 @@ export function jianpu(musicJson, svgElement, options = {}) {
   const repeatMarks = repeatInfo.marks;
 
   // —— Pass1：先按小节收集列并量宽，再按 lineBreak 断行 ——
-  const measureHost = g.append("g").attr("visibility", "hidden");
   const measureColumns = [];
   const noteLayout = []; // noteLayout[measureIdx][noteIdx] = { cx, lineIndex, extendCxs }
 
@@ -262,22 +312,22 @@ export function jianpu(musicJson, svgElement, options = {}) {
     }
   }
 
-  const slotW = standardSlotWidth(measureHost, metrics);
+  const slotW = standardSlotWidth(null, metrics);
   const lyricSpans = collectLyricSpans(
     melodyNoteColumns(measureColumns, measureLayouts, isGrand)
   );
   if (isGrand) {
     for (const ml of measureLayouts) {
       for (const cols of ml.staves) {
-        applyColumnNaturalWidths(cols, measureHost, metrics, slotW, divisions);
+        applyColumnNaturalWidths(cols, null, metrics, slotW, divisions);
       }
     }
   } else {
     for (const cols of measureColumns) {
-      applyColumnNaturalWidths(cols, measureHost, metrics, slotW, divisions);
+      applyColumnNaturalWidths(cols, null, metrics, slotW, divisions);
     }
   }
-  widenLyricSpans(lyricSpans, measureHost, metrics);
+  widenLyricSpans(lyricSpans, null, metrics);
   if (isGrand) {
     for (const ml of measureLayouts) {
       unifyDualColumnWidths(ml.staves, slotW);
@@ -287,7 +337,6 @@ export function jianpu(musicJson, svgElement, options = {}) {
       ml.wrapUnits = sharedCols.length + 1;
     }
   }
-  measureHost.remove();
 
   const extentColumns = isGrand
     ? measureLayouts.flatMap((ml) => ml.staves)
@@ -712,6 +761,15 @@ export function jianpu(musicJson, svgElement, options = {}) {
 
   const noteEls = [];
   for (var j = 0; j < measures.length; j++) {
+    if (
+      options.yield &&
+      j > 0 &&
+      measureLineIndex[j] !== measureLineIndex[j - 1]
+    ) {
+      if (!scoreStillCurrent(options)) throw new StaleScoreRender();
+      await nextPaintFrame();
+      if (!scoreStillCurrent(options)) throw new StaleScoreRender();
+    }
     const lineIndex = measureLineIndex[j];
     const { col: lineCol, localLine } = linePlacement(lineIndex);
     const notes = measures[j].note;
@@ -811,13 +869,11 @@ export function jianpu(musicJson, svgElement, options = {}) {
           let lyricX = cx;
           let lyricAnchor = "middle";
           if ((layout.extendCxs || []).length > 0) {
-            let digitLeft = -metrics.bodySize * 0.3;
-            try {
-              const box = noteNumberIs.node()?.getBBox();
-              if (box && Number.isFinite(box.x)) digitLeft = box.x;
-            } catch {
-              /* 量不到时用字号估算 */
-            }
+            const digit =
+              !number.text || number.text.length <= 1
+                ? number.text || ""
+                : number.text.slice(1);
+            const digitLeft = centeredDigitBox(digit, metrics.bodySize, metrics).x;
             lyricX = cx + digitLeft;
             lyricAnchor = "start";
           }
@@ -1214,21 +1270,60 @@ export function jianpu(musicJson, svgElement, options = {}) {
   function drawRepeatDecor() {
     const inset = 1.5 * metrics.s;
     const baseDecorY = decorY + stackLift[1];
-    /** 小节内音符（含高音点、弧线）实际最高处，相对行基线；量不到时用全曲上限 */
-    const measureTopY = (j) => {
-      const li = measureLineIndex[j];
-      const lineY = bodyXY(li, 0).y;
+    /** 小节内容最高处，相对行基线。用排版数据，不再对每个音符 getBBox。 */
+    const measureContentTop = (j) => {
+      const notes = measures[j].note;
       let top = Infinity;
-      colGroups[linePlacement(li).col]
-        .selectAll(`.note-m${j}`)
-        .each(function () {
-          try {
-            const box = this.getBBox();
-            if (box.width > 0 || box.height > 0) top = Math.min(top, box.y - lineY);
-          } catch {
-            /* 未挂载时量不到 */
-          }
-        });
+      for (let i = 0; i < notes.length; i++) {
+        const layout = noteLayout[j]?.[i];
+        const number = layout?.noteCol?.number;
+        if (!layout || !number) continue;
+        const staffOff = isGrand ? (staffNumberOf(notes[i]) - 1) * staffGap : 0;
+        if (layout.grace) {
+          const ratio = metrics.graceSize / metrics.bodySize;
+          const host = layout.slotCol;
+          const hostTopDy =
+            noteLayout[host?.measureIdx]?.[host?.noteIdx]?.stackTopDy || 0;
+          const gy = staffOff + hostTopDy - metrics.graceLift;
+          const up = upperOctaveDotCount(number.octave);
+          const above =
+            metrics.noteAscent * ratio +
+            (up > 0
+              ? up * metrics.octaveDotStep * ratio + metrics.octaveDotR * ratio
+              : 0);
+          top = Math.min(top, gy - above);
+          continue;
+        }
+        const digit =
+          !number.text || number.text.length <= 1
+            ? number.text || ""
+            : number.text.slice(1);
+        const box = centeredDigitBox(digit, metrics.bodySize, metrics);
+        const cyOff = staffOff + (layout.stackDy || 0);
+        const glyphEdge = Math.max(box.y, -metrics.noteAscent);
+        let noteTop = cyOff + glyphEdge;
+        const up = upperOctaveDotCount(number.octave);
+        if (up > 0) {
+          noteTop = Math.min(
+            noteTop,
+            cyOff + glyphEdge - up * metrics.octaveDotStep - metrics.octaveDotR
+          );
+        }
+        const stackTop = staffOff + (layout.stackTopDy || 0);
+        noteTop = Math.min(noteTop, stackTop + LAYER.tie - metrics.tieCurve);
+        if (
+          number.dur == divisions / 3 ||
+          number.dur == (divisions * 2) / 3
+        ) {
+          noteTop = Math.min(noteTop, stackTop + LAYER.tupletTop);
+        }
+        top = Math.min(top, noteTop);
+      }
+      return top;
+    };
+    /** 小节内音符（含高音点、弧线）实际最高处，相对行基线；算不到时用全曲上限 */
+    const measureTopY = (j) => {
+      const top = measureContentTop(j);
       return Number.isFinite(top) ? top : decorY + metrics.voltaGap;
     };
     /** 一段小节上方记号的高度：不低于常规位置，也不压到实际音符 */
@@ -1279,8 +1374,13 @@ export function jianpu(musicJson, svgElement, options = {}) {
       if (mark.segno) x += appendSegno(host, x, y, ink, metrics) + gap;
       if (mark.coda) x += appendCoda(host, x, y, ink, metrics) + gap;
       for (const text of mark.startTexts) {
-        const el = appendJumpText(host, x, y, text, "start", ink, metrics);
-        x += (el.node()?.getComputedTextLength?.() || 0) + gap;
+        appendJumpText(host, x, y, text, "start", ink, metrics);
+        x +=
+          measureTextWidth(null, text, {
+            fontSize: metrics.jumpTextSize,
+            fontWeight: "bold",
+            fontStyle: "italic",
+          }) + gap;
       }
       if (mark.endTexts.length) {
         appendJumpText(
@@ -1327,6 +1427,9 @@ export function jianpu(musicJson, svgElement, options = {}) {
   // —— 列间分隔：仅画在相邻两列的间隙（最后一列右侧不加） ——
   const columnRulesG =
     columnCount > 1 ? bodyG.append("g").attr("class", "column-rules") : null;
+
+  if (!scoreStillCurrent(options)) throw new StaleScoreRender();
+  attachDraftSvg(svgElement);
 
   const bodyBox = bodyG.node().getBBox();
 
@@ -1451,6 +1554,7 @@ export function jianpu(musicJson, svgElement, options = {}) {
     metaTop,
   };
 
+  let pitchPaint = null;
   if (!options.forceLight) {
     // 拍线按时间扫描；反复时排序后相邻两段即演奏上相邻
     beatSegments.sort((a, b) => a.startSec - b.startSec);
@@ -1467,8 +1571,7 @@ export function jianpu(musicJson, svgElement, options = {}) {
       }
     }
     setJianpuBeatSegments(svgElement, beatSegments);
-    setPitchPaint({
-      svg: svgElement,
+    pitchPaint = {
       parsed: musicJson,
       maxUpper: maxUpperDots,
       maxLower: maxLowerDots,
@@ -1481,11 +1584,12 @@ export function jianpu(musicJson, svgElement, options = {}) {
       needsFullRender: noteLayout.some((row) =>
         (row || []).some((l) => l && (l.grace || l.stackTopDy != null))
       ),
-    });
+    };
   }
 
   return {
     ...meta,
     layout,
+    pitchPaint,
   };
 }

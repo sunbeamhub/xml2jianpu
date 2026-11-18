@@ -212,6 +212,8 @@ let renderInFlight = false
 /** 进行中的渲染结束后要补画的最新选项；全量重排优先于移调快路径 */
 let pendingRenderOpts = null
 let renderRafId = 0
+/** 简谱全量绘制的序号。让出主线程后，旧绘制发现序号变了就作废。 */
+let renderEpoch = 0
 /** 已测到的调号区高度；传给排版，避免第 1 列与 HTML 重叠 */
 let measuredMetaH = 0
 
@@ -507,41 +509,61 @@ async function renderScore(source, opts = {}) {
     return
   }
   if (!svg.value) return
+  const epoch = ++renderEpoch
   const followEpoch = bridge.followScoreEpoch?.() ?? 0
   const usedHeaderH = resolveFirstColumnHeaderH()
   let skipLayoutSync = false
   let bodyFitW = 0
   let didMeasure = false
   let aborted = false
+  let committed = false
   renderInFlight = true
   try {
     if (!opts.preferPitchUpdate) {
       await ensureScoreFont()
     }
-    const result = await initApp(svg.value, source, {
-      ...buildRenderOptions(),
-      preferPitchUpdate: !!opts.preferPitchUpdate,
-    })
-    if (!result) {
+    if (epoch !== renderEpoch) {
       aborted = true
-    } else if (result.pitchUpdated) {
-      if (result.meta) scoreMeta.value = result.meta
-      skipLayoutSync = true
     } else {
-      // 紧接 initApp 返回后更新调号区，中间不能再 await，才能和标题、正文同一帧换上
-      applyLayoutResult(result)
-      rememberRenderViewport()
-      await fitSvgSize(svg.value)
-      bodyFitW = scoreBodyFitWidth({
-        notation: NOTATION_JIANPU,
-        naturalColumnW: result.layout?.naturalColumnW,
-        paperSize: paperSize.value,
+      const result = await initApp(svg.value, source, {
+        ...buildRenderOptions(),
+        preferPitchUpdate: !!opts.preferPitchUpdate,
+        yield: !opts.preferPitchUpdate,
+        isCurrent: () => epoch === renderEpoch,
+        onCommit: (pack) => {
+          if (epoch !== renderEpoch) return
+          committed = true
+          applyLayoutResult(pack)
+          rememberRenderViewport()
+        },
       })
-      didMeasure = bodyFitW > 0
+      if (!result || epoch !== renderEpoch) {
+        aborted = true
+      } else if (result.pitchUpdated) {
+        if (result.meta) scoreMeta.value = result.meta
+        skipLayoutSync = true
+      } else {
+        if (!committed) {
+          applyLayoutResult(result)
+          rememberRenderViewport()
+        }
+        await fitSvgSize(svg.value)
+        if (epoch !== renderEpoch) {
+          aborted = true
+        } else {
+          bodyFitW = scoreBodyFitWidth({
+            notation: NOTATION_JIANPU,
+            naturalColumnW: result.layout?.naturalColumnW,
+            paperSize: paperSize.value,
+          })
+          didMeasure = bodyFitW > 0
+        }
+      }
     }
   } finally {
-    renderInFlight = false
+    if (epoch === renderEpoch) renderInFlight = false
   }
+  if (epoch !== renderEpoch) return
   if (aborted) {
     if (opts.overviewSettle) overviewDecisionLocked = false
     return
@@ -550,12 +572,16 @@ async function renderScore(source, opts = {}) {
   applyVisibleTempo()
   bridge.syncNoteHighlight()
   await bridge.settleFollowForScore?.(followEpoch)
+  if (epoch !== renderEpoch) return
   if (!skipLayoutSync) {
     await syncMetaWidth()
+    if (epoch !== renderEpoch) return
     await syncFirstColumnHeader(usedHeaderH)
+    if (epoch !== renderEpoch) return
     bridge.scheduleFitScaleRetries()
   }
   finishOverview(bodyFitW, opts, didMeasure)
+  if (epoch !== renderEpoch) return
   if (pendingRenderOpts) {
     const next = pendingRenderOpts
     pendingRenderOpts = null

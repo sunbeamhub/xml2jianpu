@@ -13,6 +13,14 @@ export function setJianpuBeatSegments(svg, segments) {
   beatSegmentsBySvg.set(svg, Array.isArray(segments) ? segments : [])
 }
 
+/** 离屏 SVG 换成可见谱之后，把拍段指到新的根节点。 */
+export function moveJianpuBeatSegments(from, to) {
+  if (!from || !to || from === to) return
+  if (!beatSegmentsBySvg.has(from)) return
+  beatSegmentsBySvg.set(to, beatSegmentsBySvg.get(from))
+  beatSegmentsBySvg.delete(from)
+}
+
 /** 子元素可能带 transform，换算到音符分组坐标后再取并集 */
 function childBoxInGroup(g, el) {
   const b = el.getBBox()
