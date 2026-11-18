@@ -528,6 +528,7 @@ async function renderScore(source, opts = {}) {
       if (result.meta) scoreMeta.value = result.meta
       skipLayoutSync = true
     } else {
+      // 紧接 initApp 返回后更新调号区，中间不能再 await，才能和标题、正文同一帧换上
       applyLayoutResult(result)
       rememberRenderViewport()
       await fitSvgSize(svg.value)
