@@ -57,17 +57,18 @@ export default async function initApp(svgElement, url, options = {}) {
   }
 
   let draft = null;
-  const useDraft = !!options.yield;
   try {
     const { xmlString, parsed } = await loadParsed(url);
     if (!scoreStillCurrent(options)) return null;
-    draft = useDraft ? createDetachedSvg() : svgElement;
+    // 整页重画始终先画在离屏稿上，再一次性换上。
+    // 移调快路径失败时若直接往可见谱上追加，旧谱会留在下面叠成多层。
+    draft = createDetachedSvg();
     const rendered = await jianpu(parsed, draft, options);
     if (!scoreStillCurrent(options)) {
       discardDraft(draft, svgElement);
       return null;
     }
-    if (useDraft) commitDraft(svgElement, draft);
+    commitDraft(svgElement, draft);
     draft = null;
     if (rendered?.pitchPaint) {
       setPitchPaint({ ...rendered.pitchPaint, svg: svgElement });
