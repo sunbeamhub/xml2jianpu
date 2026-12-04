@@ -24,10 +24,17 @@
             :meta-wrap-authors="metaWrapAuthors"
             :meta-style="metaStyle"
           />
+          <div
+            v-show="notationMode === 'jianpu' && renderMode === 'canvas'"
+            ref="jianpuHost"
+            class="score-jianpu-host"
+          />
           <svg
             v-show="notationMode === 'jianpu'"
             ref="svg"
             class="score-svg"
+            :class="{ 'score-svg-source': renderMode === 'canvas' }"
+            :aria-hidden="renderMode === 'canvas' ? 'true' : 'false'"
           ></svg>
           <div
             v-show="notationMode === 'staff'"
@@ -126,6 +133,7 @@
     :current-xml="currentXml"
     :exporting="exporting"
     :notation-mode="notationMode"
+    :render-mode="renderMode"
     :before-score-menu="beforeScoreMenu"
     :picker-open="scorePickerOpen"
     @close="closeSheet"
@@ -140,6 +148,7 @@
     @native-file-open="onNativeFileOpen"
     @export-pdf="onExportPdf"
     @update:notation-mode="onNotationModeUpdate"
+    @update:render-mode="onRenderModeUpdate"
     @open-picker="openScorePicker"
   />
 
@@ -242,6 +251,7 @@ import {
   readStoredLineBreak,
   readStoredNotationMode,
   readStoredPaperSize,
+  readStoredRenderMode,
   readStoredScoreFontSize,
 } from '../utils/viewerPrefs.js'
 import { useCanvasViewport } from '../composables/useCanvasViewport.js'
@@ -251,6 +261,7 @@ import { useScoreSession } from '../composables/useScoreSession.js'
 
 
 const svg = ref(null)
+const jianpuHost = ref(null)
 const osmdHost = ref(null)
 const pageEl = ref(null)
 const viewport = ref(null)
@@ -272,6 +283,7 @@ const FIT_SIDE_PAD = 16
 const selectedExample = ref(readStoredExampleId())
 const lineBreak = ref(readStoredLineBreak())
 const notationMode = ref(readStoredNotationMode())
+const renderMode = ref(readStoredRenderMode())
 
 
 const FAB_HIDE_MS = 6000
@@ -315,6 +327,7 @@ const sessionApi = useScoreSession({
   contentW: viewportApi.contentW,
   contentH: viewportApi.contentH,
   svg,
+  jianpuHost,
   osmdHost,
   metaEl,
   currentXml,
@@ -326,6 +339,7 @@ const sessionApi = useScoreSession({
   skin,
   lineBreak,
   notationMode,
+  renderMode,
   selectedExample,
   fixedDo,
   transposeSemitones,
@@ -439,6 +453,7 @@ const {
   removeUploadDir,
   confirmUploadDest,
   onNotationModeUpdate,
+  onRenderModeUpdate,
   onSelectedExampleUpdate,
   onLineBreakUpdate,
   onPaperSizeUpdate,
@@ -979,7 +994,33 @@ onBeforeUnmount(() => {
   cursor: grabbing;
 }
 
-/* 使用 SVG 自身 width/height 像素，由外层 transform 缩放 */
+.score-jianpu-host {
+  position: relative;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.jianpu-playhead-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.jianpu-playhead {
+  position: absolute;
+  border-radius: 3px;
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+.jianpu-beat-line {
+  position: absolute;
+  background: var(--color-accent);
+  border-radius: 2px;
+  pointer-events: none;
+  transform: translateX(-1.1px);
+}
+
 .score-svg {
   display: block;
   flex-shrink: 0;
@@ -989,6 +1030,14 @@ onBeforeUnmount(() => {
   pointer-events: none;
   fill: var(--color-text-primary);
   color: var(--color-text-primary);
+}
+
+/* 流畅模式的底稿不参与排版，只供重画 */
+.score-svg-source {
+  position: fixed;
+  left: -10000px;
+  top: 0;
+  opacity: 0;
 }
 
 .osmd-host {

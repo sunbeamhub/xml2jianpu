@@ -99,6 +99,31 @@ function formatCreditLine(line) {
     .trim();
 }
 
+/** 电子琴音色。只有纯编号时补上「音色」，写了名称的按原文显示。 */
+export function formatInstrumentCredit(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  const body = raw.replace(/^音色\s*[:：]?\s*/, "").trim();
+  if (/^\d+$/.test(body)) return `音色 ${body}`;
+  return raw;
+}
+
+/** 电子琴节奏。只有纯编号时补上「节奏」，写了舞曲名的按原文显示。 */
+export function formatRhythmCredit(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  const body = raw.replace(/^节奏\s*[:：]?\s*/, "").trim();
+  if (/^\d+$/.test(body)) return `节奏 ${body}`;
+  return raw;
+}
+
+function creditPieces(value) {
+  return String(value || "")
+    .split(/\r?\n/)
+    .map((line) => formatCreditLine(line))
+    .filter(Boolean);
+}
+
 export function extractMeta(score, partAttr, measures, options = {}) {
   const credits = asArray(score.credit);
   const creditWords = [];
@@ -130,6 +155,8 @@ export function extractMeta(score, partAttr, measures, options = {}) {
   let translator = "";
   let artist = "";
   let instrument = "";
+  let rhythm = "";
+  let clefHint = "";
   for (const creator of creators) {
     const value = textOf(creator);
     if (isPlaceholder(value)) continue;
@@ -138,7 +165,13 @@ export function extractMeta(score, partAttr, measures, options = {}) {
     if (creator["@_type"] === "translator") translator = value;
     if (creator["@_type"] === "artist") artist = value;
     if (creator["@_type"] === "instrument") {
-      instrument = value.replace(/^音色\s*[:：]\s*/, "");
+      instrument = formatInstrumentCredit(value);
+    }
+    if (creator["@_type"] === "rhythm") {
+      rhythm = formatRhythmCredit(value);
+    }
+    if (creator["@_type"] === "clef-hint") {
+      clefHint = value.replace(/\s+/g, "");
     }
   }
 
@@ -163,6 +196,8 @@ export function extractMeta(score, partAttr, measures, options = {}) {
     translator,
     artist,
     instrument,
+    rhythm,
+    clefHint,
     creditAuthors,
     keyName,
     originalKeyName,
@@ -187,7 +222,7 @@ function buildAuthorLines(meta) {
             : `译配 ${meta.translator}`
         )
       : "",
-    meta.composer ? formatCreditLine(meta.composer) : "",
+    ...creditPieces(meta.composer),
     meta.artist
       ? formatCreditLine(
           /歌|演唱/.test(meta.artist) ? meta.artist : `歌 ${meta.artist}`
@@ -330,7 +365,12 @@ export function drawScoreMeta(parent, meta, geom, metrics, inkColor) {
   const metaMinGap = metrics.metaMinGap;
   const pagePad = metrics.metaPagePad;
   const authorLines = meta.authorLines || [];
-  const hasMoodTempo = !!(meta.tempo || meta.expression || meta.instrument);
+  const hasMoodTempo = !!(
+    meta.tempo ||
+    meta.expression ||
+    meta.instrument ||
+    meta.rhythm
+  );
   const metaFs = metrics.metaSize;
   const s = metrics.s;
 
@@ -405,12 +445,22 @@ export function drawScoreMeta(parent, meta, geom, metrics, inkColor) {
       (expressionText.node()?.getComputedTextLength?.() || 0) + moodTempoGap;
   }
   if (meta.instrument) {
-    moodTempoG
+    const instrumentText = moodTempoG
       .append("text")
       .attr("x", moodCursor)
       .attr("y", tempoBaseline)
       .attr("font-size", metaFs)
       .text(String(meta.instrument).trim());
+    moodCursor +=
+      (instrumentText.node()?.getComputedTextLength?.() || 0) + moodTempoGap;
+  }
+  if (meta.rhythm) {
+    moodTempoG
+      .append("text")
+      .attr("x", moodCursor)
+      .attr("y", tempoBaseline)
+      .attr("font-size", metaFs)
+      .text(String(meta.rhythm).trim());
   }
 
   function layoutMetaLeft(stacked) {

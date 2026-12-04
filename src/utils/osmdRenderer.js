@@ -5,6 +5,12 @@ import {
 import { SCORE_FONT_FAMILY } from './scoreFont.js'
 import { clampScoreFontSize } from './scoreMetrics.js'
 import { buildMusicXmlSchedule } from './musicXmlSchedule.js'
+import { measureScoreTextWidth } from './scoreTextMeasure.js'
+import { clampPixelScale, tileTallCanvases } from '../jianpu/canvasLines.js'
+import {
+  formatInstrumentCredit,
+  formatRhythmCredit,
+} from '../jianpu/meta.js'
 
 /** OSMD：1 单位 = 五线间距 = zoom 1 时 10px */
 const OSMD_UNIT_PX_AT_ZOOM_1 = 10
@@ -37,6 +43,8 @@ let previewOsmd = null
 let previewContainer = null
 /** @type {string} */
 let previewXml = ''
+/** @type {'canvas' | 'svg'} */
+let previewBackend = 'canvas'
 /** @type {Promise<void> | null} */
 let osmdScriptPromise = null
 /** OSMD 光标每一步的秒数（与简谱 onset 同一套变速） */
@@ -136,7 +144,7 @@ function baseOptions(options) {
   const ink = options.inkColor || scoreInk()
   return {
     autoResize: false,
-    backend: 'svg',
+    backend: options.backend || 'svg',
     disableCursor: options.disableCursor !== false,
     followCursor: false,
     drawTitle: options.drawTitle !== false,
@@ -247,6 +255,9 @@ function readPageWidthUnits(osmd, rules, host) {
   }
   const hostW = Number(root?.clientWidth) || 0
   const zoom = Number(osmd.zoom) || 1
+  const canvas = root?.querySelector?.('canvas')
+  const canvasW = Number(parseFloat(canvas?.style?.width)) || canvas?.width || 0
+  if (canvasW > 0 && zoom > 0) return canvasW / (zoom * OSMD_UNIT_PX_AT_ZOOM_1)
   if (hostW > 0 && zoom > 0) return hostW / (zoom * OSMD_UNIT_PX_AT_ZOOM_1)
   return 0
 }
@@ -285,10 +296,169 @@ function centerShortStaffSystems(osmd, host) {
   return true
 }
 
-function renderOsmdCentered(osmd, host) {
+function renderOsmdCentered(osmd, host, xmlString) {
+  openBassLyricGap(osmd, xmlString)
   osmd.render()
   if (centerShortStaffSystems(osmd, host)) osmd.render()
+  for (let pass = 0; pass < 2; pass++) {
+    if (!fitStaffCredits(osmd, host, xmlString)) break
+    osmd.render()
+  }
   fitOsmdSheetTitle(osmd, host)
+  alignGrandStaffLyrics(scoreSvg(host), xmlString)
+  paintBassClefHint(osmd, host, xmlString)
+}
+
+let defaultMinStaffLineDistance = null
+
+/**
+ * 低音有歌词时加大两行谱表的间距。
+ * 歌词要和高音歌词同一行，又要离开低音谱号和第 5 线。
+ * 实际间距由 MinimumStaffLineDistance 决定，BetweenStaffDistance 只是初值。
+ */
+function openBassLyricGap(osmd, xmlString) {
+  const rules = osmd?.EngravingRules
+  if (!rules) return
+  if (defaultMinStaffLineDistance == null) {
+    const current = Number(rules.MinimumStaffLineDistance)
+    defaultMinStaffLineDistance = Number.isFinite(current) && current > 0 ? current : 4
+  }
+  const hasBassLyrics = /<staff>\s*2\s*<\/staff>\s*<lyric\b/i.test(String(xmlString || ''))
+  const next = hasBassLyrics ? defaultMinStaffLineDistance + 3 : defaultMinStaffLineDistance
+  rules.MinimumStaffLineDistance = next
+  const between = Number(rules.BetweenStaffDistance)
+  if (hasBassLyrics && Number.isFinite(between)) {
+    rules.BetweenStaffDistance = Math.max(between, next + 1)
+  }
+}
+
+/** 作词侧的音色和右侧署名叠在一起时，按页宽缩小这两行字 */
+function fitStaffCredits(osmd, host, xmlString) {
+  const rules = osmd?.EngravingRules
+  const svg = scoreSvg(host)
+  if (!rules || !svg) return false
+  const leftText = [
+    formatInstrumentCredit(readXmlCreator(xmlString, 'instrument')),
+    formatRhythmCredit(readXmlCreator(xmlString, 'rhythm')),
+  ]
+    .filter(Boolean)
+    .join('  ')
+  const composerLines = readXmlCreator(xmlString, 'composer')
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+  const texts = [...svg.querySelectorAll('text')]
+  const norm = (el) => el.textContent.replace(/\s+/g, ' ').trim()
+  const leftNorm = leftText.replace(/\s+/g, ' ').trim()
+  const leftEl = leftNorm ? texts.find((el) => norm(el) === leftNorm) : null
+  const rightEls = composerLines
+    .map((line) => texts.find((el) => norm(el) === line))
+    .filter(Boolean)
+  if (!rightEls.length && composerLines.length) {
+    const flat = composerLines.join(' ')
+    const joined = texts.find((el) => norm(el) === flat)
+    if (joined) rightEls.push(joined)
+  }
+  if (!rightEls.length) return false
+  const page = svg.getBoundingClientRect()
+  const leftBox = leftEl ? leftEl.getBoundingClientRect() : null
+  const rightBoxes = rightEls.map((el) => el.getBoundingClientRect())
+  const collides =
+    (leftBox &&
+      rightBoxes.some(
+        (box) =>
+          leftBox.right + 8 > box.left &&
+          leftBox.left < box.right &&
+          leftBox.bottom > box.top &&
+          leftBox.top < box.bottom
+      )) ||
+    rightBoxes.some((box) => box.left < page.left + 4 || box.right > page.right - 4)
+  if (!collides) return false
+  const leftW = leftBox?.width || 0
+  const rightW = Math.max(...rightBoxes.map((box) => box.width))
+  // 署名画在谱表左右边距里，不能用整页 SVG 宽度
+  const outerLeft = leftBox
+    ? leftBox.left
+    : Math.min(page.left + 8, ...rightBoxes.map((box) => box.left))
+  const outerRight = leftBox
+    ? Math.max(...rightBoxes.map((box) => box.right))
+    : page.right - 8
+  const have = Math.max(1, outerRight - outerLeft)
+  const need = leftW + rightW + 16
+  if (!(need > have + 1)) return false
+  const factor = Math.max(0.55, (have - 16) / need)
+  const nextComposer = rules.SheetComposerHeight * factor
+  const nextAuthor = rules.SheetAuthorHeight * factor
+  if (nextComposer < 1.05 || nextAuthor < 1.05) return false
+  rules.SheetComposerHeight = nextComposer
+  rules.SheetAuthorHeight = nextAuthor
+  return true
+}
+
+function scoreSvg(host) {
+  if (!host) return null
+  return [...host.querySelectorAll('svg')].sort(
+    (a, b) => b.querySelectorAll('path').length - a.querySelectorAll('path').length
+  )[0]
+}
+
+/**
+ * 双手谱的歌词放在高音谱表第 1 线和低音谱表第 5 线的正中。
+ * 单谱表不进这里，否则会把相邻两行谱误当成双手谱。
+ */
+function alignGrandStaffLyrics(svg, xmlString) {
+  if (!svg || !/<staves>\s*2\s*<\/staves>/i.test(String(xmlString || ''))) return
+  const rows = []
+  for (const el of svg.querySelectorAll('path')) {
+    const box = el.getBBox()
+    if (!(box.width > 80) || box.height > 2) continue
+    const row = rows.find((item) => Math.abs(item.y - box.y) < 2)
+    if (!row) rows.push({ y: box.y })
+  }
+  rows.sort((a, b) => a.y - b.y)
+  if (rows.length < 10) return
+  const systems = []
+  for (let i = 0; i + 9 < rows.length; i += 10) {
+    systems.push({
+      trebleBottom: rows[i + 4].y,
+      bassTop: rows[i + 5].y,
+      bassBottom: rows[i + 9].y,
+      nextTop: rows[i + 10]?.y ?? rows[i + 9].y + (rows[1].y - rows[0].y) * 8,
+    })
+  }
+  const lyrics = []
+  for (const el of svg.querySelectorAll('text')) {
+    if (el.classList.contains('bass-clef-hint')) continue
+    const y = parseFloat(el.getAttribute('y'))
+    const label = el.textContent.replace(/\s+/g, '')
+    if (!Number.isFinite(y) || !/[\u4e00-\u9fff]/.test(label) || label.length > 8) continue
+    lyrics.push({ el, y })
+  }
+  const median = (values) => {
+    if (!values.length) return null
+    const sorted = values.slice().sort((a, b) => a - b)
+    return sorted[Math.floor(sorted.length / 2)]
+  }
+  // 基线在字心下方。字心取字框上沿到基线的中点，不含基线以下的空白。
+  const shifts = []
+  for (const item of lyrics) {
+    const box = item.el.getBBox()
+    const top = Math.min(box.y, item.y)
+    if (!(item.y > top)) continue
+    shifts.push(item.y - (top + item.y) / 2)
+  }
+  const shift = median(shifts) ?? 0
+  for (const sys of systems) {
+    const midpoint = (sys.trebleBottom + sys.bassTop) / 2
+    const target = midpoint + shift
+    for (const item of lyrics) {
+      const between = item.y > sys.trebleBottom + 1 && item.y < sys.bassTop - 1
+      const below = item.y > sys.bassBottom + 1 && item.y < sys.nextTop - 2
+      if (!between && !below) continue
+      item.el.setAttribute('y', String(target))
+      item.y = target
+    }
+  }
 }
 
 function normalizeTitleText(text) {
@@ -391,12 +561,126 @@ function readXmlCreator(xml, type) {
 function applyStaffInstrumentCredit(osmd, xmlString) {
   const sheet = osmd?.Sheet
   if (!sheet || readXmlCreator(xmlString, 'lyricist')) return
-  const instrument = readXmlCreator(xmlString, 'instrument').replace(
-    /^音色\s*[:：]\s*/,
-    ''
+  const credit = [
+    formatInstrumentCredit(readXmlCreator(xmlString, 'instrument')),
+    formatRhythmCredit(readXmlCreator(xmlString, 'rhythm')),
+  ]
+    .filter(Boolean)
+    .join('  ')
+  if (!credit || sheet.LyricistString === credit) return
+  sheet.LyricistString = credit
+}
+
+/**
+ * 手位数字像歌词一样，写在第一个 G3 的谱表下方，横向上对准这个音。
+ * @param {object} osmd
+ * @param {HTMLElement} host
+ * @param {string} xmlString
+ */
+function paintBassClefHint(osmd, host, xmlString) {
+  const hint = readXmlCreator(xmlString, 'clef-hint').replace(/\s+/g, '')
+  if (!hint || !host) return
+  const svg = scoreSvg(host)
+  const head = firstG3Notehead(osmd)
+  if (!svg || !head) return
+  const headBox = head.getBoundingClientRect()
+  const center = svgUserPoint(
+    svg,
+    headBox.left + headBox.width / 2,
+    headBox.top + headBox.height / 2
   )
-  if (!instrument || sheet.LyricistString === instrument) return
-  sheet.LyricistString = instrument
+  if (!center) return
+  const staff = staffContaining(svg, center.y)
+  if (!staff) return
+  const sample = lyricNear(svg, center.x)
+  const fontSize =
+    parseFloat(sample?.getAttribute('font-size')) || Math.max(10, staff.space * 1.6)
+  const text = document.createElementNS('http://www.w3.org/2000/svg', 'text')
+  text.setAttribute('class', 'bass-clef-hint')
+  text.setAttribute('x', String(center.x))
+  text.setAttribute('y', String(staff.bottom + staff.space * 0.35 + fontSize * 0.92))
+  text.setAttribute('text-anchor', 'middle')
+  text.setAttribute('font-size', String(fontSize))
+  text.setAttribute('font-family', SCORE_FONT_FAMILY)
+  text.setAttribute('font-weight', 'bold')
+  text.setAttribute('fill', scoreInk())
+  text.textContent = hint
+  svg.appendChild(text)
+}
+
+function lyricNear(svg, x) {
+  let best = null
+  let bestDx = Infinity
+  for (const el of svg.querySelectorAll('text')) {
+    if (el.classList.contains('bass-clef-hint')) continue
+    const label = el.textContent.replace(/\s+/g, '')
+    if (!/[\u4e00-\u9fff]/.test(label) || label.length > 8) continue
+    const dx = Math.abs(parseFloat(el.getAttribute('x')) - x)
+    if (dx < bestDx) {
+      best = el
+      bestDx = dx
+    }
+  }
+  return best
+}
+
+function staffContaining(svg, y) {
+  const lines = []
+  for (const el of svg.querySelectorAll('path')) {
+    const box = el.getBBox()
+    if (!(box.width > 80) || box.height > 2) continue
+    if (!lines.some((line) => Math.abs(line - box.y) < 2)) lines.push(box.y)
+  }
+  lines.sort((a, b) => a - b)
+  for (let i = 0; i + 4 < lines.length; i++) {
+    const top = lines[i]
+    const bottom = lines[i + 4]
+    const space = (bottom - top) / 4
+    if (space < 6 || space > 18) continue
+    const gaps = [1, 2, 3, 4].map((k) => lines[i + k] - lines[i + k - 1])
+    if (gaps.some((gap) => Math.abs(gap - space) > 2)) continue
+    if (y >= top - space && y <= bottom + space) return { top, bottom, space }
+  }
+  return null
+}
+
+function svgUserPoint(svg, clientX, clientY) {
+  const rect = svg.getBoundingClientRect()
+  if (!(rect.width > 0) || !(rect.height > 0)) return null
+  const box = svg.viewBox && svg.viewBox.baseVal
+  const width = box && box.width > 0 ? box.width : rect.width
+  const height = box && box.height > 0 ? box.height : rect.height
+  const originX = box && box.width > 0 ? box.x : 0
+  const originY = box && box.height > 0 ? box.y : 0
+  return {
+    x: originX + ((clientX - rect.left) / rect.width) * width,
+    y: originY + ((clientY - rect.top) / rect.height) * height,
+  }
+}
+
+function firstG3Notehead(osmd) {
+  const graphic = osmd?.graphic || osmd?.GraphicSheet
+  const columns = graphic?.MeasureList || graphic?.measureList
+  if (!Array.isArray(columns)) return null
+  for (const column of columns) {
+    const measures = Array.isArray(column) ? column : []
+    for (const measure of measures) {
+      const entries = measure?.staffEntries || measure?.StaffEntries || []
+      for (const entry of entries) {
+        const voices = entry.graphicalVoiceEntries || entry.GraphicalVoiceEntries || []
+        for (const voice of voices) {
+          for (const note of voice?.notes || []) {
+            const pitch = note.sourceNote?.Pitch || note.SourceNote?.Pitch
+            // OSMD 内部八度比 MusicXML 低 3：G3 记成 G0
+            if (!pitch || pitch.FundamentalNote !== 7 || pitch.Octave + 3 !== 3) continue
+            const heads = typeof note.getNoteheadSVGs === 'function' ? note.getNoteheadSVGs() : []
+            if (heads[0]) return heads[0]
+          }
+        }
+      }
+    }
+  }
+  return null
 }
 
 function readSheetTitle(osmd) {
@@ -425,6 +709,50 @@ export function measureStaffBodyWidth(osmd) {
   return Math.ceil((OSMD_PAGE_MARGIN * 2 + maxSys) * pxPerUnit)
 }
 
+function shrinkStaffTitle(osmd, host) {
+  const title = normalizeTitleText(readSheetTitle(osmd))
+  const rules = osmd?.EngravingRules
+  if (!title || !rules || !(Number(rules.SheetTitleHeight) > 0)) return
+  const zoom = Number(osmd.zoom) || 1
+  const px = Number(rules.SheetTitleHeight) * zoom * OSMD_UNIT_PX_AT_ZOOM_1
+  const width = Math.max(1, Number(host?.clientWidth) || measureStaffBodyWidth(osmd) || 800)
+  const measured = measureScoreTextWidth(title, { fontSize: px, fontWeight: 'bold' })
+  const max = Math.max(1, width - 16)
+  if (measured > max + 0.5) rules.SheetTitleHeight *= max / measured
+}
+
+function staffCssSize(container) {
+  const stack = container?.querySelector?.('.staff-canvas-stack')
+  const canvas = container?.querySelector?.('canvas')
+  const w = parseFloat(stack?.style?.width) || parseFloat(canvas?.style?.width) || container?.clientWidth || 0
+  const h = parseFloat(stack?.style?.height) || parseFloat(canvas?.style?.height) || container?.scrollHeight || 0
+  return { w, h }
+}
+
+function withStaffPixelScale(scale, fn) {
+  const extra = Number(scale) || 1
+  if (!(extra > 0) || Math.abs(extra - 1) < 0.02) return fn()
+  const desc = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio')
+  const native = window.devicePixelRatio || 1
+  try {
+    Object.defineProperty(window, 'devicePixelRatio', {
+      configurable: true,
+      get: () => native * extra,
+    })
+  } catch {
+    return fn()
+  }
+  try {
+    return fn()
+  } finally {
+    try {
+      if (desc) Object.defineProperty(window, 'devicePixelRatio', desc)
+    } catch {
+      /* 恢复失败时留下放大后的像素比，下一次绘制会再改 */
+    }
+  }
+}
+
 export function measureOsmdSize(container) {
   if (!container) return { width: 1, height: 1 }
   const svgs = container.querySelectorAll('svg')
@@ -433,6 +761,15 @@ export function measureOsmdSize(container) {
   svgs.forEach((svg) => {
     const sw = Number(svg.getAttribute('width')) || svg.clientWidth || 0
     const sh = Number(svg.getAttribute('height')) || svg.clientHeight || 0
+    if (sw > width) width = sw
+    height += sh
+  })
+  const surfaces = container.querySelectorAll('.staff-canvas-stack').length
+    ? container.querySelectorAll('.staff-canvas-stack')
+    : container.querySelectorAll('canvas')
+  surfaces.forEach((el) => {
+    const sw = parseFloat(el.style.width) || el.width || 0
+    const sh = parseFloat(el.style.height) || el.height || 0
     if (sw > width) width = sw
     height += sh
   })
@@ -1078,8 +1415,13 @@ export function syncStaffBeatLine(seconds, visible) {
  */
 export async function renderStaffPreview(container, xmlString, options = {}) {
   const api = await loadOsmdApi()
-  const previewOptions = { ...options, disableCursor: false, followCursor: false }
-  if (previewOsmd && previewContainer !== container) {
+  const previewOptions = {
+    ...options,
+    disableCursor: false,
+    followCursor: false,
+    backend: options.backend === 'svg' ? 'svg' : 'canvas',
+  }
+  if (previewOsmd && (previewContainer !== container || previewBackend !== previewOptions.backend)) {
     destroyOsmd(previewOsmd)
     previewOsmd = null
     previewXml = ''
@@ -1087,6 +1429,7 @@ export async function renderStaffPreview(container, xmlString, options = {}) {
     cursorStepMeta = []
     staffBeatSegments = []
   }
+  previewBackend = previewOptions.backend
   if (!previewOsmd) {
     clearElement(container)
     previewOsmd = createOsmd(api, container, previewOptions)
@@ -1100,7 +1443,16 @@ export async function renderStaffPreview(container, xmlString, options = {}) {
   applyOsmdOptions(previewOsmd, previewOptions)
   applyStaffInstrumentCredit(previewOsmd, xmlString)
   applyTranspose(previewOsmd, previewOptions.transposeSemitones)
-  renderOsmdCentered(previewOsmd, container)
+  shrinkStaffTitle(previewOsmd, container)
+  const wantedScale = previewOptions.backend === 'canvas' ? options.pixelScale || 1 : 1
+  const { w: cssW, h: cssH } = staffCssSize(container)
+  const pixelScale = previewOptions.backend === 'canvas'
+    ? clampPixelScale(cssW, cssH, wantedScale)
+    : 1
+  withStaffPixelScale(pixelScale, () => {
+    renderOsmdCentered(previewOsmd, container, xmlString)
+  })
+  if (previewOptions.backend === 'canvas') tileTallCanvases(container)
   prepareStaffCursor(previewOsmd, xmlString)
   const size = measureOsmdSize(container)
   return {
@@ -1116,6 +1468,7 @@ export function destroyStaffPreview() {
   previewOsmd = null
   previewContainer = null
   previewXml = ''
+  previewBackend = 'canvas'
   cursorSteps = []
   cursorStepMeta = []
   staffBeatSegments = []
@@ -1158,7 +1511,7 @@ export async function withStaffExport(xmlString, options, callback) {
     await osmd.load(xmlString)
     applyStaffInstrumentCredit(osmd, xmlString)
     applyTranspose(osmd, options.transposeSemitones)
-    renderOsmdCentered(osmd, host)
+    renderOsmdCentered(osmd, host, xmlString)
     const svgs = [...host.querySelectorAll('svg')]
     if (!svgs.length) {
       throw new Error('五线谱渲染失败，无法导出 PDF')

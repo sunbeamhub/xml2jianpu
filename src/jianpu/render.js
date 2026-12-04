@@ -865,7 +865,7 @@ export async function jianpu(musicJson, svgElement, options = {}) {
 
         const lyric = layout.noteCol.lyric;
         const spanned = (layout.noteCol.lyricSpanCount || 1) > 1;
-        if (lyric && isMain && !spanned && (!isGrand || staffN === 1)) {
+        if (lyric && isMain && !spanned) {
           let lyricX = cx;
           let lyricAnchor = "middle";
           if ((layout.extendCxs || []).length > 0) {
@@ -883,7 +883,7 @@ export async function jianpu(musicJson, svgElement, options = {}) {
             .attr("text-anchor", lyricAnchor)
             .attr("font-weight", "bold")
             .attr("font-size", metrics.bodySize)
-            .attr("transform", `translate(${lyricX},${baseCy + LAYER.lyric})`)
+            .attr("transform", `translate(${lyricX},${pos.y + LAYER.lyric})`)
             .text(lyric);
         }
 
@@ -1260,6 +1260,45 @@ export async function jianpu(musicJson, svgElement, options = {}) {
         ink,
         metrics
       );
+    }
+  }
+
+  if (meta.clefHint) {
+    let hintAt = null;
+    for (let j = 0; j < measures.length && !hintAt; j++) {
+      const notes = measures[j].note || [];
+      for (let i = 0; i < notes.length; i++) {
+        const note = notes[i];
+        if (note?.pitch?.step === "G" && Number(note.pitch.octave) === 3) {
+          hintAt = { j, i, note };
+          break;
+        }
+      }
+    }
+    const hintLayout = hintAt && noteLayout[hintAt.j]?.[hintAt.i];
+    if (hintLayout && Number.isFinite(hintLayout.cx)) {
+      const pos = bodyXY(hintLayout.lineIndex, hintLayout.cx);
+      const staffN = staffNumberOf(hintAt.note);
+      const baseCy = pos.y + (isGrand ? (staffN - 1) * staffGap : 0);
+      const dots = lowerOctaveDotCount(hintLayout.noteCol?.number?.octave);
+      const belowDots =
+        dots > 0
+          ? LAYER.lowerOctave +
+            (dots - 1) * metrics.octaveDotStep +
+            metrics.octaveDotR
+          : metrics.noteDescent;
+      const { col: lineCol } = linePlacement(hintLayout.lineIndex);
+      const fontSize = metrics.metaSize * 0.85;
+      colGroups[lineCol]
+        ?.append("text")
+        .attr("class", "jianpu-clef-hint")
+        .attr("text-anchor", "middle")
+        .attr("font-size", fontSize)
+        .attr("font-weight", "bold")
+        .attr("fill", ink)
+        .attr("x", pos.x)
+        .attr("y", baseCy + belowDots + fontSize + 4 * metrics.s)
+        .text(meta.clefHint);
     }
   }
 

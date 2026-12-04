@@ -19,6 +19,7 @@ defineProps({
   currentXml: { type: String, default: '' },
   exporting: { type: Boolean, default: false },
   notationMode: { type: String, default: 'jianpu' },
+  renderMode: { type: String, default: 'canvas' },
   beforeScoreMenu: { type: Function, default: null },
   pickerOpen: { type: Boolean, default: false },
 })
@@ -36,6 +37,7 @@ const emit = defineEmits([
   'native-file-open',
   'export-pdf',
   'update:notationMode',
+  'update:renderMode',
   'open-picker',
 ])
 
@@ -77,6 +79,7 @@ const frameBind = computed(() => {
         :theme="theme"
         :skin="skin"
         :notation-mode="notationMode"
+        :render-mode="renderMode"
         :before-score-menu="beforeScoreMenu"
         :picker-open="pickerOpen"
         @update:selected-example="emit('update:selectedExample', $event)"
@@ -89,6 +92,7 @@ const frameBind = computed(() => {
         @file-change="emit('file-change', $event)"
         @native-file-open="emit('native-file-open')"
         @update:notation-mode="emit('update:notationMode', $event)"
+        @update:render-mode="emit('update:renderMode', $event)"
         @open-picker="emit('open-picker')"
       />
     </div>

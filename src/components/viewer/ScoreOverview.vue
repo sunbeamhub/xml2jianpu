@@ -134,8 +134,45 @@ function refreshClone() {
   const host = sheetEl.value
   if (!stage || !host) return
   clearElement(host)
+  const canvases = [...stage.querySelectorAll('canvas.jianpu-line-canvas, .osmd-host canvas, .staff-canvas-stack canvas')]
+  if (canvases.length) {
+    layoutSheet()
+    const w = Math.max(1, props.contentW)
+    const h = Math.max(1, props.contentH)
+    const snap = document.createElement('canvas')
+    const dpr = window.devicePixelRatio || 1
+    const scale = Math.min(1, (mapGeom.drawW || w) / w)
+    snap.width = Math.max(1, Math.ceil(w * scale * dpr))
+    snap.height = Math.max(1, Math.ceil(h * scale * dpr))
+    snap.style.width = `${w}px`
+    snap.style.height = `${h}px`
+    snap.style.display = 'block'
+    const ctx = snap.getContext('2d')
+    if (ctx) {
+      ctx.setTransform(scale * dpr, 0, 0, scale * dpr, 0, 0)
+      for (const canvas of canvases) {
+        const left = parseFloat(canvas.style.left) || 0
+        const top = parseFloat(canvas.style.top) || 0
+        const cw = parseFloat(canvas.style.width) || canvas.width
+        const ch = parseFloat(canvas.style.height) || canvas.height
+        ctx.drawImage(canvas, left, top, cw, ch)
+      }
+    }
+    host.appendChild(snap)
+  } else {
+    const staffSvg = stage.querySelector('.osmd-host svg')
+    if (staffSvg) {
+      const copy = staffSvg.cloneNode(true)
+      stripClone(copy)
+      host.appendChild(copy)
+    }
+  }
   for (let i = 0; i < stage.children.length; i++) {
-    const copy = stage.children[i].cloneNode(true)
+    const child = stage.children[i]
+    if (child.classList?.contains('score-svg-source')) continue
+    if (child.classList?.contains('score-jianpu-host')) continue
+    if (child.classList?.contains('osmd-host')) continue
+    const copy = child.cloneNode(true)
     stripClone(copy)
     host.appendChild(copy)
   }

@@ -61,7 +61,12 @@ export default {
                 </span>
               </div>
               <div
-                v-if="scoreMeta.tempo || scoreMeta.expression || scoreMeta.instrument"
+                v-if="
+                  scoreMeta.tempo ||
+                  scoreMeta.expression ||
+                  scoreMeta.instrument ||
+                  scoreMeta.rhythm
+                "
                 class="score-meta-mood"
               >
                 <span v-if="scoreMeta.tempo" class="score-tempo">
@@ -95,6 +100,9 @@ export default {
                 }}</span>
                 <span v-if="scoreMeta.instrument" class="score-instrument">{{
                   scoreMeta.instrument
+                }}</span>
+                <span v-if="scoreMeta.rhythm" class="score-rhythm">{{
+                  scoreMeta.rhythm
                 }}</span>
               </div>
             </div>
@@ -237,7 +245,8 @@ export default {
   margin-left: calc(var(--font-size-score-meta) * 14 / 16);
 }
 
-.score-instrument {
+.score-instrument,
+.score-rhythm {
   white-space: nowrap;
 }
 

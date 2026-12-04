@@ -3,6 +3,34 @@ const PAD = 3
 const NOTE_STACK = '.jianpu-digit, .octave-dot, .aug-dot, .extend-dash'
 const beatSegmentsBySvg = new WeakMap()
 
+function playheadRoot(svg) {
+  return svg?.__playheadRoot || svg
+}
+
+function reflectOverlay(el) {
+  if (!el || el.dataset?.overlay !== 'html') return
+  const hidden = el.getAttribute('visibility') === 'hidden'
+  el.style.visibility = hidden ? 'hidden' : 'visible'
+  if (el.classList.contains('jianpu-playhead')) {
+    el.style.background = el.getAttribute('fill') || 'var(--color-accent)'
+  }
+  if (typeof el.__place === 'function') el.__place()
+}
+
+function svgUserPoint(svg, el, x, y) {
+  const pt = svg.createSVGPoint()
+  pt.x = x
+  pt.y = y
+  const ctm = el.getScreenCTM?.()
+  const root = svg.getScreenCTM?.()
+  if (!ctm || !root) return { x, y }
+  try {
+    return pt.matrixTransform(ctm).matrixTransform(root.inverse())
+  } catch {
+    return { x, y }
+  }
+}
+
 /**
  * 保存简谱每一拍的水平区间与纵向范围，供指示线匀速滑过。
  * @param {SVGSVGElement | null | undefined} svg
@@ -194,9 +222,14 @@ function splitRowOverlap(rects) {
  * 按唱名本身（不含歌词、连音弧）铺一层背景。矩形插在 g 前面，不改墨色。
  * @param {SVGSVGElement | null | undefined} svg
  */
-export function mountJianpuPlayheads(svg) {
+export function mountJianpuPlayheads(svg, overlay) {
   if (!svg) return
-  svg.querySelectorAll('.jianpu-playhead, .jianpu-beat-line').forEach((el) => el.remove())
+  const root = overlay || svg
+  if (overlay) svg.__playheadRoot = overlay
+  root.querySelectorAll('.jianpu-playhead, .jianpu-beat-line').forEach((el) => el.remove())
+  if (!overlay) {
+    svg.querySelectorAll('.jianpu-playhead, .jianpu-beat-line').forEach((el) => el.remove())
+  }
   const notes = svg.querySelectorAll('g.note[data-onset]')
   const playheads = []
   const measureMinY = new Map()
@@ -219,7 +252,10 @@ export function mountJianpuPlayheads(svg) {
       measureMinY.set(mIdx, prevMin == null ? ry : Math.min(prevMin, ry))
       measureMaxY.set(mIdx, prevMax == null ? ry + rh : Math.max(prevMax, ry + rh))
     }
-    const rect = document.createElementNS(SVG_NS, 'rect')
+    const rect = overlay
+      ? document.createElement('div')
+      : document.createElementNS(SVG_NS, 'rect')
+    if (overlay) rect.dataset.overlay = 'html'
     rect.setAttribute('class', 'jianpu-playhead')
     rect.setAttribute('data-onset', g.getAttribute('data-onset') || '')
     const end = g.getAttribute('data-end')
@@ -237,12 +273,36 @@ export function mountJianpuPlayheads(svg) {
     rect.setAttribute('fill-opacity', '0.35')
     rect.setAttribute('visibility', 'hidden')
     rect.setAttribute('pointer-events', 'none')
-    g.parentNode?.insertBefore(rect, g)
+    if (overlay) {
+      const col = g.parentNode
+      const mapped = col ? mapSvgBox(svg, col, box.x - PAD, ry, Math.max(0, box.width + PAD * 2), rh) : null
+      if (mapped) {
+        rect.setAttribute('x', String(mapped.x))
+        rect.setAttribute('y', String(mapped.y))
+        rect.setAttribute('width', String(mapped.w))
+        rect.setAttribute('height', String(mapped.h))
+      }
+      rect.__place = () => {
+        rect.style.position = 'absolute'
+        rect.style.left = `${rect.getAttribute('x')}px`
+        rect.style.top = `${rect.getAttribute('y')}px`
+        rect.style.width = `${rect.getAttribute('width')}px`
+        rect.style.height = `${rect.getAttribute('height')}px`
+        rect.style.borderRadius = '3px'
+        rect.style.opacity = '0.35'
+        rect.style.pointerEvents = 'none'
+      }
+      overlay.appendChild(rect)
+      reflectOverlay(rect)
+    } else {
+      g.parentNode?.insertBefore(rect, g)
+    }
     playheads.push(rect)
   })
   splitStackOverlap(playheads)
-  splitTieOverlap(svg)
+  splitTieOverlap(root)
   splitRowOverlap(playheads)
+  if (overlay) playheads.forEach((el) => reflectOverlay(el))
   const segments = beatSegmentsBySvg.get(svg)
   if (segments && segments.length && measureMinY.size) {
     const lineMinY = new Map()
@@ -267,8 +327,12 @@ export function mountJianpuPlayheads(svg) {
       if (maxY != null) seg.yBottom = Math.max(seg.yBottom, maxY + overhang)
     }
   }
-  svg.querySelectorAll('g.score-col').forEach((colG, idx) => {
-    const line = document.createElementNS(SVG_NS, 'line')
+  const columns = [...svg.querySelectorAll('g.score-col')]
+  columns.forEach((colG, idx) => {
+    const line = overlay
+      ? document.createElement('div')
+      : document.createElementNS(SVG_NS, 'line')
+    if (overlay) line.dataset.overlay = 'html'
     line.setAttribute('class', 'jianpu-beat-line')
     line.setAttribute('data-col', String(idx))
     line.setAttribute('x1', '0')
@@ -280,8 +344,43 @@ export function mountJianpuPlayheads(svg) {
     line.setAttribute('stroke-linecap', 'round')
     line.setAttribute('visibility', 'hidden')
     line.setAttribute('pointer-events', 'none')
-    colG.appendChild(line)
+    if (overlay) {
+      line.__place = () => {
+        const x = parseFloat(line.getAttribute('x1')) || 0
+        const y1 = parseFloat(line.getAttribute('y1')) || 0
+        const y2 = parseFloat(line.getAttribute('y2')) || 0
+        const p1 = svgUserPoint(svg, colG, x, y1)
+        const p2 = svgUserPoint(svg, colG, x, y2)
+        const top = Math.min(p1.y, p2.y)
+        line.style.position = 'absolute'
+        line.style.left = `${p1.x}px`
+        line.style.top = `${top}px`
+        line.style.height = `${Math.max(0, Math.abs(p2.y - p1.y))}px`
+        line.style.width = '2.2px'
+        line.style.background = 'var(--color-accent)'
+        line.style.borderRadius = '2px'
+        line.style.pointerEvents = 'none'
+        line.style.transform = 'translateX(-1.1px)'
+      }
+      overlay.appendChild(line)
+      reflectOverlay(line)
+    } else {
+      colG.appendChild(line)
+    }
   })
+}
+
+function mapSvgBox(svg, el, x, y, w, h) {
+  const p1 = svgUserPoint(svg, el, x, y)
+  const p2 = svgUserPoint(svg, el, x + w, y + h)
+  const left = Math.min(p1.x, p2.x)
+  const top = Math.min(p1.y, p2.y)
+  return {
+    x: left,
+    y: top,
+    w: Math.abs(p2.x - p1.x),
+    h: Math.abs(p2.y - p1.y),
+  }
 }
 
 /**
@@ -294,8 +393,9 @@ export function mountJianpuPlayheads(svg) {
  * @param {Set<string> | null | undefined} [failedKeys]
  */
 export function syncJianpuPlayheads(svg, seconds, visible, failedKeys) {
-  if (!svg) return
-  const rects = svg.querySelectorAll('.jianpu-playhead')
+  const root = playheadRoot(svg)
+  if (!root) return
+  const rects = root.querySelectorAll('.jianpu-playhead')
   if (!rects.length) return
   const failed = failedKeys instanceof Set ? failedKeys : null
   const now = Number(seconds) || 0
@@ -339,6 +439,7 @@ export function syncJianpuPlayheads(svg, seconds, visible, failedKeys) {
     } else if (rect.hasAttribute('data-active')) {
       rect.removeAttribute('data-active')
     }
+    reflectOverlay(rect)
   })
 }
 
@@ -389,8 +490,9 @@ export function playheadIntervals(rect) {
  * @param {boolean} visible
  */
 export function syncJianpuBeatLine(svg, seconds, visible) {
-  if (!svg) return
-  const lines = svg.querySelectorAll('.jianpu-beat-line')
+  const root = playheadRoot(svg)
+  if (!root) return
+  const lines = root.querySelectorAll('.jianpu-beat-line')
   if (!lines.length) return
   const segments = beatSegmentsBySvg.get(svg)
   if (!visible || !segments || !segments.length) {
@@ -399,6 +501,7 @@ export function syncJianpuBeatLine(svg, seconds, visible) {
         line.setAttribute('visibility', 'hidden')
       }
       if (line.hasAttribute('data-active')) line.removeAttribute('data-active')
+      reflectOverlay(line)
     })
     return
   }
@@ -425,11 +528,13 @@ export function syncJianpuBeatLine(svg, seconds, visible) {
         line.setAttribute('visibility', 'visible')
       }
       line.setAttribute('data-active', 'true')
+      reflectOverlay(line)
     } else {
       if (line.getAttribute('visibility') !== 'hidden') {
         line.setAttribute('visibility', 'hidden')
       }
       if (line.hasAttribute('data-active')) line.removeAttribute('data-active')
+      reflectOverlay(line)
     }
   })
 }

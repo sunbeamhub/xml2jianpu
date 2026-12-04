@@ -172,18 +172,19 @@ function highlightClientRect() {
   /** @type {Element[]} */
   const nodes = []
   if (notationMode.value === NOTATION_JIANPU) {
-    svg.value?.querySelectorAll('.jianpu-beat-line[data-active="true"]').forEach((el) => {
+    const root = svg.value?.__playheadRoot || svg.value
+    root?.querySelectorAll('.jianpu-beat-line[data-active="true"]').forEach((el) => {
       if (el.getAttribute('visibility') === 'hidden') return
       nodes.push(el)
     })
     if (!nodes.length) {
-      svg.value?.querySelectorAll('.jianpu-playhead[data-active="true"]').forEach((el) => {
+      root?.querySelectorAll('.jianpu-playhead[data-active="true"]').forEach((el) => {
         if (el.getAttribute('visibility') === 'hidden') return
         nodes.push(el)
       })
     }
     if (!nodes.length) {
-      svg.value?.querySelectorAll('.jianpu-playhead').forEach((el) => {
+      root?.querySelectorAll('.jianpu-playhead').forEach((el) => {
         if (el.getAttribute('visibility') === 'hidden') return
         nodes.push(el)
       })
@@ -384,6 +385,13 @@ function setScaleAtPoint(nextScale, anchorX) {
   tx.value = pan.x
   ty.value = pan.y
   atFitScale.value = Math.abs(s - fitScale.value) < FIT_EPS
+  scheduleZoomRedraw()
+}
+
+let zoomRedrawTimer = 0
+function scheduleZoomRedraw() {
+  clearTimeout(zoomRedrawTimer)
+  zoomRedrawTimer = setTimeout(() => bridge.onZoomSettled?.(scale.value), 180)
 }
 
 /** 上次用于适配的容器宽度；忽略由自身高度变化触发的 ResizeObserver */
@@ -659,6 +667,7 @@ function onPointerUp(e) {
     isPanning = false
     panAxis = null
     tapTracking = false
+    scheduleZoomRedraw()
     if (wasTap && !isDesktop.value) {
       bridge.onCanvasTap()
     }
@@ -688,7 +697,11 @@ function onWheel(e) {
     unbindFollowScroll();
     fitRetryTimers.forEach(clearTimeout);
     fitRetryTimers = [];
+    clearTimeout(zoomRedrawTimer);
+    window.visualViewport?.removeEventListener("resize", scheduleZoomRedraw);
   }
+
+  window.visualViewport?.addEventListener("resize", scheduleZoomRedraw);
 
   return {
     contentW,

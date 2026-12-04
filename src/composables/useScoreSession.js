@@ -1,5 +1,6 @@
 import { ref, nextTick, watch } from "vue";
 import initApp, { applyFirstColumnHeaderH } from "../components/MusicXMLViewer.js";
+import { presentJianpuCanvases, redrawJianpuCanvases } from "../jianpu/canvasLines.js";
 import { exportPdf } from "../utils/exportPdf.js";
 import {
   NOTATION_STAFF,
@@ -54,6 +55,8 @@ import {
   PAPER_SIZE_VALUES,
   persistLineBreak,
   persistNotationMode,
+  persistRenderMode,
+  RENDER_MODES,
   persistPaperSize,
   persistScoreFontSize,
   persistSelectedExample,
@@ -68,6 +71,7 @@ export function useScoreSession(deps) {
     contentW,
     contentH,
     svg,
+    jianpuHost,
     osmdHost,
     metaEl,
     currentXml,
@@ -79,6 +83,7 @@ export function useScoreSession(deps) {
     skin,
     lineBreak,
     notationMode,
+    renderMode,
     selectedExample,
     fixedDo,
     transposeSemitones,
@@ -92,17 +97,84 @@ export function useScoreSession(deps) {
     overviewActive,
   } = deps;
 
+  function bandIsVisible(band) {
+    const host = jianpuHost?.value;
+    const page = pageEl?.value;
+    const scroller = page?.closest?.(".app-scroll");
+    if (!host || !scroller) return true;
+    const hostRect = host.getBoundingClientRect();
+    const scrollRect = scroller.getBoundingClientRect();
+    const ratio = host.offsetHeight > 0 ? hostRect.height / host.offsetHeight : 1;
+    const top = hostRect.top + band.y * ratio;
+    const bottom = top + band.h * ratio;
+    return bottom > scrollRect.top - 80 && top < scrollRect.bottom + 80;
+  }
+
+  function canvasSurface() {
+    return renderMode?.value !== "svg";
+  }
+
+  function clearJianpuCanvases() {
+    const host = jianpuHost?.value;
+    if (!host) return;
+    host.replaceChildren();
+    host.__canvasScore = null;
+    if (svg?.value) svg.value.__playheadRoot = null;
+  }
+
+  function showJianpuCanvases(layout, zoom = 1) {
+    const host = jianpuHost?.value;
+    const source = svg?.value;
+    if (!host || !source || notationMode.value !== NOTATION_JIANPU || !canvasSurface()) {
+      clearJianpuCanvases();
+      return;
+    }
+    source.querySelectorAll(".jianpu-playhead, .jianpu-beat-line").forEach((el) => el.remove());
+    const state = presentJianpuCanvases(host, source, layout, zoom);
+    if (state?.layer) mountJianpuPlayheads(source, state.layer);
+  }
+
+  function refreshJianpuCanvases(zoom, onlyVisible = false, keepBands = false) {
+    const host = jianpuHost?.value;
+    if (!host?.__canvasScore) return;
+    redrawJianpuCanvases(host, {
+      zoom,
+      onlyVisible,
+      keepBands,
+      isVisible: bandIsVisible,
+    });
+    if (host.__canvasScore.layer) {
+      mountJianpuPlayheads(svg.value, host.__canvasScore.layer);
+    }
+  }
+
   function applyVisibleTempo() {
     const ratio = tempoPlaybackRatio(scoreBpm?.value, playbackBpm?.value);
     const known = tempoNumbersInXml(currentXml.value);
     paintTempoMarks(svg.value, ratio, known);
     paintTempoMarks(osmdHost.value, ratio, known);
+    if (jianpuHost?.value?.__canvasScore) {
+      refreshJianpuCanvases(jianpuHost.value.__canvasScore.zoom, false);
+    }
   }
 
   watch(
     () => [playbackBpm?.value, scoreBpm?.value],
     () => applyVisibleTempo()
   );
+
+  bridge.onZoomSettled = (zoom) => {
+    if (!canvasSurface()) return;
+    const next = Number(zoom) || 1;
+    if (notationMode.value === NOTATION_JIANPU) {
+      refreshJianpuCanvases(next, true, true);
+      return;
+    }
+    if (Math.abs(next - staffPixelScale) < 0.02) return;
+    staffPixelScale = next;
+    if (!currentXml.value || renderInFlight) return;
+    void renderStaffScore(currentXml.value, { preserveScale: true });
+  };
 
   function metaDom() {
     const node = metaEl.value;
@@ -214,6 +286,10 @@ let pendingRenderOpts = null
 let renderRafId = 0
 /** 简谱全量绘制的序号。让出主线程后，旧绘制发现序号变了就作废。 */
 let renderEpoch = 0
+/** 五线谱画布像素倍率，跟着舞台缩放走，避免捏合后发虚。 */
+let staffPixelScale = 1
+/** @type {object | null} */
+let screenLayout = null
 /** 已测到的调号区高度；传给排版，避免第 1 列与 HTML 重叠 */
 let measuredMetaH = 0
 
@@ -228,7 +304,8 @@ function estimateMetaHeight(meta) {
   const authorH = authorCount
     ? authorCount * fs * 1.3 + Math.max(0, authorCount - 1) * 4 * s
     : 0
-  const moodH = meta.tempo || meta.expression || meta.instrument ? rowH : 0
+  const moodH =
+    meta.tempo || meta.expression || meta.instrument || meta.rhythm ? rowH : 0
   const leftH = moodH ? rowH + 8 * s + moodH : rowH
   return padTop + Math.max(leftH, authorH) + padBottom
 }
@@ -393,6 +470,7 @@ async function syncFirstColumnHeader(usedHeaderH) {
   if (!svg.value) return
   if (applyFirstColumnHeaderH(svg.value, measured)) {
     await fitSvgSize(svg.value)
+    refreshJianpuCanvases(bridge.scale?.value || jianpuHost?.value?.__canvasScore?.zoom || 1, false)
   }
 }
 
@@ -405,6 +483,8 @@ function buildStaffRenderOptions(overrides = {}) {
     drawLyricist: true,
     pageFormat: overrides.pageFormat || 'Endless',
     transposeSemitones: fixedDo.value ? transposeSemitones.value : 0,
+    pixelScale: staffPixelScale,
+    backend: canvasSurface() ? "canvas" : "svg",
   }
 }
 
@@ -431,7 +511,7 @@ async function renderStaffScore(source, opts = {}) {
     contentW.value = result.size.width
     contentH.value = result.size.height
     rememberRenderViewport()
-    bridge.applyFitScale()
+    if (!opts.preserveScale) bridge.applyFitScale()
     applyVisibleTempo()
     bridge.syncNoteHighlight()
     await bridge.settleFollowForScore?.(followEpoch)
@@ -541,6 +621,7 @@ async function renderScore(source, opts = {}) {
         aborted = true
       } else if (result.pitchUpdated) {
         if (result.meta) scoreMeta.value = result.meta
+        refreshJianpuCanvases(bridge.scale?.value || 1, false)
         skipLayoutSync = true
       } else {
         if (!committed) {
@@ -551,6 +632,8 @@ async function renderScore(source, opts = {}) {
         if (epoch !== renderEpoch) {
           aborted = true
         } else {
+          screenLayout = result.layout || null
+          showJianpuCanvases(screenLayout, bridge.scale?.value || 1)
           bodyFitW = scoreBodyFitWidth({
             notation: NOTATION_JIANPU,
             naturalColumnW: result.layout?.naturalColumnW,
@@ -568,7 +651,11 @@ async function renderScore(source, opts = {}) {
     if (opts.overviewSettle) overviewDecisionLocked = false
     return
   }
-  mountJianpuPlayheads(svg.value)
+  if (jianpuHost?.value?.__canvasScore) {
+    /* 画布已在排版后铺好，播放速度会再刷一次 */
+  } else {
+    mountJianpuPlayheads(svg.value)
+  }
   applyVisibleTempo()
   bridge.syncNoteHighlight()
   await bridge.settleFollowForScore?.(followEpoch)
@@ -605,6 +692,15 @@ function onNotationModeUpdate(value) {
   if (!NOTATION_MODES.includes(value) || value === notationMode.value) return
   notationMode.value = value
   persistNotationMode(value)
+  if (!currentXml.value) return
+  scheduleScoreRender({ preferPitchUpdate: false })
+}
+
+function onRenderModeUpdate(value) {
+  if (!RENDER_MODES.includes(value) || value === renderMode.value) return
+  renderMode.value = value
+  persistRenderMode(value)
+  staffPixelScale = 1
   if (!currentXml.value) return
   scheduleScoreRender({ preferPitchUpdate: false })
 }
@@ -848,6 +944,10 @@ function clearRenderedScore() {
   destroyStaffPreview();
   const host = osmdHost?.value;
   if (host) clearElement(host);
+  if (jianpuHost?.value) {
+    jianpuHost.value.replaceChildren();
+    jianpuHost.value.__canvasScore = null;
+  }
   const svgEl = svg?.value;
   if (svgEl) {
     svgEl.replaceChildren();
@@ -1049,7 +1149,8 @@ function onViewportResize() {
         ? widthChanged || heightChanged
         : deviceLayout && widthChanged)
 
-  if (shouldRerender) {
+  const zoomed = bridge.atFitScale?.value === false
+  if (shouldRerender && !zoomed) {
     lastRenderViewportW = vw
     lastRenderViewportH = vh
     rerenderCurrent({ preferPitchUpdate: false })
@@ -1096,6 +1197,7 @@ function onViewportResize() {
     removeUploadDir,
     confirmUploadDest,
     onNotationModeUpdate,
+    onRenderModeUpdate,
     loadSelectedExample,
     onSelectedExampleUpdate,
     onLineBreakUpdate,

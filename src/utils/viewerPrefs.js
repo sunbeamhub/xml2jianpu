@@ -18,6 +18,10 @@ const PAPER_SIZE_KEY = 'xml2jianpu:paperSize'
 export const PAPER_SIZE_VALUES = Object.keys(DISPLAY_SIZES)
 const SCORE_FONT_SIZE_KEY = 'xml2jianpu:scoreFontSize'
 const NOTATION_MODE_KEY = 'xml2jianpu:notationMode'
+const RENDER_MODE_KEY = 'xml2jianpu:renderMode'
+export const RENDER_CANVAS = 'canvas'
+export const RENDER_SVG = 'svg'
+export const RENDER_MODES = [RENDER_CANVAS, RENDER_SVG]
 const MIDI_OUTPUT_NAME_KEY = 'xml2jianpu:midiOutputName'
 const FOLLOW_RHYTHM_KEY = 'xml2jianpu:followRhythm'
 const FOLLOW_RHYTHM_TOLERANCE_KEY = 'xml2jianpu:followRhythmTolerance'
@@ -123,6 +127,25 @@ export function readStoredScoreFontSize() {
 export function persistScoreFontSize(value) {
   try {
     localStorage.setItem(SCORE_FONT_SIZE_KEY, String(clampScoreFontSize(value)))
+  } catch {
+    /* ignore quota / private mode */
+  }
+}
+
+export function readStoredRenderMode() {
+  try {
+    const value = localStorage.getItem(RENDER_MODE_KEY)
+    if (value && RENDER_MODES.includes(value)) return value
+  } catch {
+    /* private mode / unavailable */
+  }
+  return RENDER_CANVAS
+}
+
+export function persistRenderMode(value) {
+  if (!RENDER_MODES.includes(value)) return
+  try {
+    localStorage.setItem(RENDER_MODE_KEY, value)
   } catch {
     /* ignore quota / private mode */
   }

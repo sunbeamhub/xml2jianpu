@@ -33,6 +33,10 @@ const LINE_BREAK_OPTIONS = [
   { value: 'musicxml', label: '原谱换行' },
   ...['2', '3', '4', '5', '6'].map((n) => ({ value: n, label: n })),
 ]
+const RENDER_OPTIONS = [
+  { value: 'canvas', label: '流畅' },
+  { value: 'svg', label: '高清' },
+]
 const PAPER_ORDER = ['device', 'a4', 'a3']
 
 const props = defineProps({
@@ -46,6 +50,7 @@ const props = defineProps({
   theme: { type: String, default: 'auto' },
   skin: { type: String, default: 'modern' },
   notationMode: { type: String, default: NOTATION_JIANPU },
+  renderMode: { type: String, default: 'canvas' },
   beforeScoreMenu: { type: Function, default: null },
   pickerOpen: { type: Boolean, default: false },
 })
@@ -57,6 +62,7 @@ const emit = defineEmits([
   'update:theme',
   'update:skin',
   'update:notationMode',
+  'update:renderMode',
   'font-size-step',
   'example-change',
   'file-change',
@@ -434,6 +440,18 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </div>
+        <div>
+          <p class="score-label">渲染</p>
+          <SegmentSwitch
+            field
+            tone="accent"
+            label="渲染"
+            :model-value="renderMode"
+            :options="RENDER_OPTIONS"
+            @update:model-value="emit('update:renderMode', $event)"
+          />
+          <p class="score-hint">高清放大更清晰，流畅适合长谱。</p>
+        </div>
       </div>
     </div>
   </div>
@@ -476,6 +494,13 @@ onBeforeUnmount(() => {
   font-size: 12px;
   line-height: 1.2;
   letter-spacing: 0.04em;
+  color: var(--color-text-secondary);
+}
+
+.score-hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
   color: var(--color-text-secondary);
 }
 
