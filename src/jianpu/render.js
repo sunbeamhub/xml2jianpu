@@ -811,6 +811,8 @@ export async function jianpu(musicJson, svgElement, options = {}) {
         const layout = noteLayout[j][i];
         if (!layout) return;
         const number = layout.noteCol.number;
+        // 休止符是 0。播放和跟弹只高亮唱名，不给休止铺底色。
+        if (number.text === "0") this.setAttribute("data-rest", "1");
         const pos = bodyXY(lineIndex, layout.cx);
         const cx = pos.x;
         const staffN = staffNumberOf(d);

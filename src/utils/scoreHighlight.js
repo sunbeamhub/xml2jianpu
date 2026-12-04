@@ -235,6 +235,7 @@ export function mountJianpuPlayheads(svg, overlay) {
   const measureMinY = new Map()
   const measureMaxY = new Map()
   notes.forEach((g) => {
+    if (g.getAttribute('data-rest') === '1') return
     let box
     try {
       box = notePlayheadBox(g)
