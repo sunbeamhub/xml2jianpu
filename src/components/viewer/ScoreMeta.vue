@@ -63,6 +63,7 @@ export default {
               <div
                 v-if="
                   scoreMeta.tempo ||
+                  scoreMeta.tempoText ||
                   scoreMeta.expression ||
                   scoreMeta.instrument ||
                   scoreMeta.rhythm
@@ -95,6 +96,9 @@ export default {
                   </svg>
                   ={{ shownTempo }}
                 </span>
+                <span v-if="scoreMeta.tempoText" class="score-tempo-text">{{
+                  scoreMeta.tempoText
+                }}</span>
                 <span v-if="scoreMeta.expression" class="score-expression">{{
                   scoreMeta.expression
                 }}</span>
@@ -245,6 +249,7 @@ export default {
   margin-left: calc(var(--font-size-score-meta) * 14 / 16);
 }
 
+.score-tempo-text,
 .score-instrument,
 .score-rhythm {
   white-space: nowrap;

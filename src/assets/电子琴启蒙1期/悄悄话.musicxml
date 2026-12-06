@@ -38,6 +38,11 @@
       </attributes>
       <direction placement="above">
         <direction-type>
+          <words font-weight="bold" font-style="italic">亲切地</words>
+        </direction-type>
+      </direction>
+      <direction placement="above">
+        <direction-type>
           <words font-weight="bold" font-style="italic">中速</words>
         </direction-type>
       </direction>

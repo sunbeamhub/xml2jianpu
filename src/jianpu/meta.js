@@ -71,25 +71,43 @@ function isPerformanceTerm(words) {
   );
 }
 
-/** 情绪等文字速度标记（如「欢快地」）；与 MuseScore/OSMD 一样只认曲首的速度文字 */
-function findExpression(measures) {
+/** 只表示快慢、不表示性格的速度用语，如「中速」「稍快」。 */
+function isTempoWord(words) {
+  const s = String(words).trim();
+  return /^(极慢|很慢|慢速|缓慢|稍慢|中速|稍快|快速|很快|极快|广板|慢板|柔板|小行板|行板|中板|小快板|快板|急板|活板)(稍慢|稍快|中速|快速|慢速)?$/.test(
+    s
+  );
+}
+
+function headerWords(measures) {
   const measure = measures[0];
-  if (!measure) return null;
+  if (!measure) return [];
+  const words = [];
   for (const direction of asArray(measure.direction)) {
     for (const t of asArray(direction["direction-type"])) {
-      const words = textOf(t?.words);
+      const text = textOf(t?.words);
       if (
-        !words ||
-        /^\d+(\.\d+)?$/.test(words) ||
-        isSectionLabel(words) ||
-        isPerformanceTerm(words)
+        !text ||
+        /^\d+(\.\d+)?$/.test(text) ||
+        isSectionLabel(text) ||
+        isPerformanceTerm(text)
       ) {
         continue;
       }
-      return words;
+      words.push(text);
     }
   }
-  return null;
+  return words;
+}
+
+/** 曲首速度用语（如「中速」）。没有节拍器数字时，谱头仍要显示它。 */
+function findTempoText(measures) {
+  return headerWords(measures).find((words) => isTempoWord(words)) || null;
+}
+
+/** 情绪等文字标记（如「欢快地」）；与 MuseScore/OSMD 一样只认曲首，且不把「中速」当成情绪。 */
+function findExpression(measures) {
+  return headerWords(measures).find((words) => !isTempoWord(words)) || null;
 }
 
 function formatCreditLine(line) {
@@ -187,6 +205,7 @@ export function extractMeta(score, partAttr, measures, options = {}) {
   const beats = partAttr?.time?.beats ?? 4;
   const beatType = partAttr?.time?.["beat-type"] ?? 4;
   const tempo = findTempo(measures);
+  const tempoText = findTempoText(measures);
   const expression = findExpression(measures);
 
   const extracted = {
@@ -205,6 +224,7 @@ export function extractMeta(score, partAttr, measures, options = {}) {
     beatType: String(beatType),
     timeSig: `${beats}/${beatType}`,
     tempo,
+    tempoText,
     expression,
   };
   extracted.authorLines = buildAuthorLines(extracted);
@@ -367,6 +387,7 @@ export function drawScoreMeta(parent, meta, geom, metrics, inkColor) {
   const authorLines = meta.authorLines || [];
   const hasMoodTempo = !!(
     meta.tempo ||
+    meta.tempoText ||
     meta.expression ||
     meta.instrument ||
     meta.rhythm
@@ -433,6 +454,16 @@ export function drawScoreMeta(parent, meta, geom, metrics, inkColor) {
       noteAdvance +
       (tempoText.node()?.getComputedTextLength?.() || 36 * s) +
       moodTempoGap;
+  }
+  if (meta.tempoText) {
+    const tempoWord = moodTempoG
+      .append("text")
+      .attr("x", moodCursor)
+      .attr("y", tempoBaseline)
+      .attr("font-size", metaFs)
+      .text(meta.tempoText);
+    moodCursor +=
+      (tempoWord.node()?.getComputedTextLength?.() || 0) + moodTempoGap;
   }
   if (meta.expression) {
     const expressionText = moodTempoG

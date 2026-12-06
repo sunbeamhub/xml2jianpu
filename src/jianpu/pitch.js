@@ -159,6 +159,7 @@ export function packRenderResult(xmlString, rendered, extra = {}) {
           beats: rendered.beats,
           beatType: rendered.beatType,
           tempo: rendered.tempo,
+          tempoText: rendered.tempoText || "",
           expression: rendered.expression,
           instrument: rendered.instrument || "",
           rhythm: rendered.rhythm || "",
