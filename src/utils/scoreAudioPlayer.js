@@ -11,19 +11,83 @@ function isMidiInstrument(id) {
 
 export const AUDIO_INSTRUMENT_SYNTH = 'synth'
 export const AUDIO_INSTRUMENT_PIANO = 'piano'
+export const AUDIO_INSTRUMENT_VIOLIN = 'violin'
+export const AUDIO_INSTRUMENT_VIBRAPHONE = 'vibraphone'
+export const AUDIO_INSTRUMENT_CLARINET = 'clarinet'
 export const AUDIO_INSTRUMENTS = [
   { value: AUDIO_INSTRUMENT_SYNTH, label: '电子' },
   { value: AUDIO_INSTRUMENT_PIANO, label: '钢琴' },
+  { value: AUDIO_INSTRUMENT_VIOLIN, label: '小提琴' },
+  { value: AUDIO_INSTRUMENT_VIBRAPHONE, label: '颤音琴' },
+  { value: AUDIO_INSTRUMENT_CLARINET, label: '单簧管' },
 ]
+
+function noteUrls(notes) {
+  return Object.fromEntries(notes.map((note) => [note, `${note}.mp3`]))
+}
+
+/**
+ * 采样音色。文件在 public/audio/<id>/，第一次选用时加载。
+ * 小提琴约每三到四个半音一档，颤音琴每小三度一档，单簧管用原采样音高，其余音高由采样移调。
+ */
+const SAMPLED_INSTRUMENTS = {
+  [AUDIO_INSTRUMENT_PIANO]: {
+    urls: noteUrls(['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7']),
+    release: 1.2,
+    volume: -4,
+  },
+  [AUDIO_INSTRUMENT_VIOLIN]: {
+    urls: noteUrls([
+      'A3', 'C4', 'E4', 'G4',
+      'A4', 'C5', 'E5', 'G5',
+      'A5', 'C6', 'E6', 'G6',
+      'A6', 'C7',
+    ]),
+    release: 0.45,
+    volume: -8,
+  },
+  [AUDIO_INSTRUMENT_VIBRAPHONE]: {
+    urls: noteUrls([
+      'C2', 'Eb2', 'Gb2', 'A2',
+      'C3', 'Eb3', 'Gb3', 'A3',
+      'C4', 'Eb4', 'Gb4', 'A4',
+      'C5', 'Eb5', 'Gb5', 'A5',
+      'C6', 'Eb6', 'Gb6', 'A6',
+      'C7',
+    ]),
+    release: 1.5,
+    volume: -4,
+  },
+  [AUDIO_INSTRUMENT_CLARINET]: {
+    urls: {
+      D3: 'D3.mp3',
+      F3: 'F3.mp3',
+      'A#3': 'As3.mp3',
+      D4: 'D4.mp3',
+      F4: 'F4.mp3',
+      'A#4': 'As4.mp3',
+      D5: 'D5.mp3',
+      F5: 'F5.mp3',
+      'A#5': 'As5.mp3',
+      D6: 'D6.mp3',
+      'F#6': 'Fs6.mp3',
+    },
+    release: 0.35,
+    volume: -8,
+  },
+}
 
 /** @type {typeof import('tone') | null} */
 let Tone = null
 /** @type {import('tone').PolySynth | null} */
 let synth = null
-/** @type {import('tone').Sampler | null} */
-let piano = null
-/** @type {Promise<import('tone').Sampler> | null} */
-let pianoLoadPromise = null
+/** @type {Map<string, import('tone').Sampler>} */
+const samplers = new Map()
+/** @type {Map<string, Promise<import('tone').Sampler | null>>} */
+const samplerLoads = new Map()
+let samplerLoadCount = 0
+/** destroy 之后，进行中的采样加载不再挂回播放器 */
+let playerEpoch = 0
 /** @type {import('tone').Part | null} */
 let part = null
 /** @type {number | null} */
@@ -44,7 +108,7 @@ let scheduleMeasureCount = 0
 let ready = false
 let loading = false
 let instrumentLoading = false
-/** @type {'synth' | 'piano' | string} */
+/** @type {'synth' | 'piano' | 'violin' | 'vibraphone' | 'clarinet' | string} */
 let instrument = AUDIO_INSTRUMENT_SYNTH
 /** @type {'stopped' | 'playing' | 'paused'} */
 let playState = 'stopped'
@@ -169,40 +233,59 @@ function ensureSynth() {
   return synth
 }
 
-function pianoBaseUrl() {
-  const base = import.meta.env.BASE_URL || '/'
-  return `${base}audio/piano/`
+function isSampledInstrument(id) {
+  return Object.prototype.hasOwnProperty.call(SAMPLED_INSTRUMENTS, id)
 }
 
-async function ensurePiano() {
-  if (piano) return piano
-  if (pianoLoadPromise) return pianoLoadPromise
+function resolveInstrument(id) {
+  if (isSampledInstrument(id) || isMidiInstrument(id) || id === AUDIO_INSTRUMENT_SYNTH) {
+    return id
+  }
+  return AUDIO_INSTRUMENT_SYNTH
+}
+
+function sampleBaseUrl(id) {
+  const base = import.meta.env.BASE_URL || '/'
+  return `${base}audio/${id}/`
+}
+
+async function ensureSampler(id) {
+  const ready = samplers.get(id)
+  if (ready) return ready
+  const pending = samplerLoads.get(id)
+  if (pending) return pending
+  const spec = SAMPLED_INSTRUMENTS[id]
+  if (!spec) return null
+  const epoch = playerEpoch
+  samplerLoadCount += 1
   instrumentLoading = true
-  pianoLoadPromise = (async () => {
+  const job = (async () => {
     await ensureTone()
     const sampler = new Tone.Sampler({
-      urls: {
-        C1: 'C1.mp3',
-        C2: 'C2.mp3',
-        C3: 'C3.mp3',
-        C4: 'C4.mp3',
-        C5: 'C5.mp3',
-        C6: 'C6.mp3',
-        C7: 'C7.mp3',
-      },
-      baseUrl: pianoBaseUrl(),
-      release: 1.2,
+      urls: spec.urls,
+      baseUrl: sampleBaseUrl(id),
+      release: spec.release,
     }).toDestination()
-    sampler.volume.value = -4
+    sampler.volume.value = spec.volume
     await Tone.loaded()
-    piano = sampler
-    return piano
+    if (epoch !== playerEpoch) {
+      try {
+        sampler.dispose()
+      } catch {
+        /* ignore */
+      }
+      return null
+    }
+    samplers.set(id, sampler)
+    return sampler
   })()
+  samplerLoads.set(id, job)
   try {
-    return await pianoLoadPromise
+    return await job
   } finally {
-    pianoLoadPromise = null
-    instrumentLoading = false
+    if (samplerLoads.get(id) === job) samplerLoads.delete(id)
+    samplerLoadCount = Math.max(0, samplerLoadCount - 1)
+    instrumentLoading = samplerLoadCount > 0
   }
 }
 
@@ -212,10 +295,12 @@ function releaseAllVoices() {
   } catch {
     /* ignore */
   }
-  try {
-    if (piano) piano.releaseAll()
-  } catch {
-    /* ignore */
+  for (const sampler of samplers.values()) {
+    try {
+      sampler.releaseAll()
+    } catch {
+      /* ignore */
+    }
   }
   if (isMidiInstrument(instrument)) {
     silenceMidiOutput(midiPortIdFromInstrument(instrument))
@@ -230,9 +315,10 @@ function triggerNote(midi, duration, time) {
     scheduleMidiNote(midiPortIdFromInstrument(instrument), midi, scaled, delay)
     return
   }
-  if (instrument === AUDIO_INSTRUMENT_PIANO && piano) {
+  const sampler = samplers.get(instrument)
+  if (sampler) {
     const note = Tone.Frequency(midi, 'midi').toNote()
-    piano.triggerAttackRelease(note, scaled, time)
+    sampler.triggerAttackRelease(note, scaled, time)
     return
   }
   const active = ensureSynth()
@@ -284,8 +370,8 @@ export async function loadScoreAudio(xmlString, options = {}) {
     if (token !== loadToken) return { ready: false }
 
     ensureSynth()
-    if (instrument === AUDIO_INSTRUMENT_PIANO) {
-      await ensurePiano()
+    if (isSampledInstrument(instrument)) {
+      await ensureSampler(instrument)
       if (token !== loadToken) return { ready: false }
     }
 
@@ -359,8 +445,8 @@ export async function loadScoreAudio(xmlString, options = {}) {
 
 export async function playScoreAudio() {
   if (!ready || !Tone) return
-  if (instrument === AUDIO_INSTRUMENT_PIANO) {
-    await ensurePiano()
+  if (isSampledInstrument(instrument)) {
+    await ensureSampler(instrument)
   } else if (!isMidiInstrument(instrument)) {
     ensureSynth()
   }
@@ -423,25 +509,15 @@ export async function seekScoreAudio(ratio, opts = {}) {
 }
 
 /**
- * @param {'synth' | 'piano' | string} id `midi:` 前缀表示电子琴输出端口
+ * @param {'synth' | 'piano' | 'violin' | 'vibraphone' | 'clarinet' | string} id `midi:` 前缀表示电子琴输出端口
  */
 export async function setScoreAudioInstrument(id) {
-  const next =
-    id === AUDIO_INSTRUMENT_PIANO
-      ? AUDIO_INSTRUMENT_PIANO
-      : isMidiInstrument(id)
-        ? id
-        : AUDIO_INSTRUMENT_SYNTH
+  const next = resolveInstrument(id)
   if (next === instrument) {
     return { instrument, loading: false }
   }
-  if (next === AUDIO_INSTRUMENT_PIANO) {
-    instrumentLoading = true
-    try {
-      await ensurePiano()
-    } finally {
-      instrumentLoading = false
-    }
+  if (isSampledInstrument(next)) {
+    await ensureSampler(next)
   } else if (next === AUDIO_INSTRUMENT_SYNTH) {
     ensureSynth()
   }
@@ -471,6 +547,7 @@ export function getScoreAudioSeconds() {
 
 export function destroyScoreAudio() {
   loadToken += 1
+  playerEpoch += 1
   stopProgressLoop()
   if (Tone) {
     try {
@@ -490,15 +567,16 @@ export function destroyScoreAudio() {
     }
     synth = null
   }
-  if (piano) {
+  for (const sampler of samplers.values()) {
     try {
-      piano.dispose()
+      sampler.dispose()
     } catch {
       /* ignore */
     }
-    piano = null
   }
-  pianoLoadPromise = null
+  samplers.clear()
+  samplerLoads.clear()
+  samplerLoadCount = 0
   scheduleEvents = []
   scheduleMeasures = []
   scheduleMeasureCount = 0

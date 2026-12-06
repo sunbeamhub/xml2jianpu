@@ -1,0 +1,9 @@
+violin/、clarinet/
+  tonejs-instruments，N.P. Brosowsky
+  https://github.com/nbrosowsky/tonejs-instruments
+  采样以 CC BY 3.0 授权：https://creativecommons.org/licenses/by/3.0/
+
+vibraphone/
+  FluidR3_GM，经 midi-js-soundfonts 导出
+  https://github.com/gleitz/midi-js-soundfonts
+  以 CC BY 3.0 授权：https://creativecommons.org/licenses/by/3.0/us/

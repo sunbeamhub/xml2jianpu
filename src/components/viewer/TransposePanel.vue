@@ -1325,10 +1325,10 @@ export default defineComponent({
 }
 
 .transpose-panel .transpose-timbre {
-  flex: 0 0 calc(2em + 46px);
+  flex: 0 0 calc(3em + 46px);
   box-sizing: border-box;
-  width: calc(2em + 46px);
-  max-width: calc(2em + 46px);
+  width: calc(3em + 46px);
+  max-width: calc(3em + 46px);
   min-width: 0;
   height: 44px;
   overflow: hidden;

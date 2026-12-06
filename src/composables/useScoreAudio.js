@@ -17,7 +17,6 @@ import {
 import { syncStaffBeatLine, syncStaffCursor } from "../utils/osmdRenderer.js";
 import { syncJianpuBeatLine, syncJianpuPlayheads } from "../utils/scoreHighlight.js";
 import {
-  AUDIO_INSTRUMENT_PIANO,
   AUDIO_INSTRUMENT_SYNTH,
   AUDIO_INSTRUMENTS,
   destroyScoreAudio,
@@ -983,10 +982,11 @@ async function selectInstrument(id, opts = {}) {
   const port = portId
     ? midiOutputs.value.find((item) => item.id === portId)
     : null
+  const builtin = AUDIO_INSTRUMENTS.some((item) => item.value === id)
   const next = port
     ? midiInstrumentId(port.id)
-    : id === AUDIO_INSTRUMENT_PIANO
-      ? AUDIO_INSTRUMENT_PIANO
+    : builtin
+      ? id
       : AUDIO_INSTRUMENT_SYNTH
   if (next === audioInstrument.value) return
   audioInstrumentLoading.value = true
