@@ -30,6 +30,20 @@
         <clef number="1"><sign>G</sign><line>2</line></clef>
         <clef number="2"><sign>F</sign><line>4</line></clef>
       </attributes>
+      <direction placement="above">
+        <direction-type>
+          <words font-weight="bold" font-style="italic">欢快地</words>
+        </direction-type>
+      </direction>
+      <direction placement="above">
+        <direction-type>
+          <metronome parentheses="no">
+            <beat-unit>quarter</beat-unit>
+            <per-minute>120</per-minute>
+          </metronome>
+        </direction-type>
+        <sound tempo="120"/>
+      </direction>
       <note>
         <pitch><step>E</step><octave>4</octave></pitch>
         <duration>2</duration>

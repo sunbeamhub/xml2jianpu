@@ -30,6 +30,20 @@
         <clef number="1"><sign>G</sign><line>2</line></clef>
         <clef number="2"><sign>F</sign><line>4</line></clef>
       </attributes>
+      <direction placement="above">
+        <direction-type>
+          <words font-weight="bold" font-style="italic">轻快地</words>
+        </direction-type>
+      </direction>
+      <direction placement="above">
+        <direction-type>
+          <metronome parentheses="no">
+            <beat-unit>quarter</beat-unit>
+            <per-minute>96</per-minute>
+          </metronome>
+        </direction-type>
+        <sound tempo="96"/>
+      </direction>
       <note>
         <rest measure="yes"/>
         <duration>8</duration>

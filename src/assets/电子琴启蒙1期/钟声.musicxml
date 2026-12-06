@@ -6,7 +6,7 @@
   </work>
   <identification>
     <creator type="composer">外国乐曲</creator>
-    <creator type="instrument">音色 小提琴（060）</creator>
+    <creator type="instrument">音色 颤音琴（060）</creator>
     <creator type="rhythm">节奏 华尔兹（083）</creator>
     <creator type="clef-hint">2</creator>
     <encoding>
@@ -32,6 +32,20 @@
         <clef number="1"><sign>G</sign><line>2</line></clef>
         <clef number="2"><sign>F</sign><line>4</line></clef>
       </attributes>
+      <direction placement="above">
+        <direction-type>
+          <words font-weight="bold" font-style="italic">悠扬地</words>
+        </direction-type>
+      </direction>
+      <direction placement="above">
+        <direction-type>
+          <metronome parentheses="no">
+            <beat-unit>quarter</beat-unit>
+            <per-minute>84</per-minute>
+          </metronome>
+        </direction-type>
+        <sound tempo="84"/>
+      </direction>
       <note>
         <pitch><step>E</step><octave>4</octave></pitch>
         <duration>2</duration>
