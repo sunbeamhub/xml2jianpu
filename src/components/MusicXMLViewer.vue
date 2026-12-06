@@ -772,16 +772,6 @@ function toggleTranspose() {
   transposeOpen.value = true
   fabVisible.value = true
   clearFabTimer()
-  // 简谱且原谱不是 1=C：进固定调重写唱名。五线谱 0 半音无外观变化，只开面板。
-  if (
-    notationMode.value === NOTATION_JIANPU &&
-    !fixedDo.value &&
-    originalKeyName.value !== 'C'
-  ) {
-    fixedDo.value = true
-    transposeSemitones.value = 0
-    scheduleScoreRender({ preferPitchUpdate: true })
-  }
   void ensureScoreAudioLoaded()
 }
 
