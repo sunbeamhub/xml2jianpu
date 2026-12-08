@@ -305,7 +305,7 @@ function renderOsmdCentered(osmd, host, xmlString) {
     osmd.render()
   }
   fitOsmdSheetTitle(osmd, host)
-  alignGrandStaffLyrics(scoreSvg(host), xmlString)
+  if (alignGrandStaffLyrics(osmd)) redrawOsmdSheet(osmd)
   paintBassClefHint(osmd, host, xmlString)
 }
 
@@ -323,7 +323,7 @@ function openBassLyricGap(osmd, xmlString) {
     const current = Number(rules.MinimumStaffLineDistance)
     defaultMinStaffLineDistance = Number.isFinite(current) && current > 0 ? current : 4
   }
-  const hasBassLyrics = /<staff>\s*2\s*<\/staff>\s*<lyric\b/i.test(String(xmlString || ''))
+  const hasBassLyrics = xmlStaffHasLyrics(xmlString, 2)
   const next = hasBassLyrics ? defaultMinStaffLineDistance + 3 : defaultMinStaffLineDistance
   rules.MinimumStaffLineDistance = next
   const between = Number(rules.BetweenStaffDistance)
@@ -402,63 +402,136 @@ function scoreSvg(host) {
   )[0]
 }
 
-/**
- * 双手谱的歌词放在高音谱表第 1 线和低音谱表第 5 线的正中。
- * 单谱表不进这里，否则会把相邻两行谱误当成双手谱。
- */
-function alignGrandStaffLyrics(svg, xmlString) {
-  if (!svg || !/<staves>\s*2\s*<\/staves>/i.test(String(xmlString || ''))) return
-  const rows = []
-  for (const el of svg.querySelectorAll('path')) {
-    const box = el.getBBox()
-    if (!(box.width > 80) || box.height > 2) continue
-    const row = rows.find((item) => Math.abs(item.y - box.y) < 2)
-    if (!row) rows.push({ y: box.y })
-  }
-  rows.sort((a, b) => a.y - b.y)
-  if (rows.length < 10) return
-  const systems = []
-  for (let i = 0; i + 9 < rows.length; i += 10) {
-    systems.push({
-      trebleBottom: rows[i + 4].y,
-      bassTop: rows[i + 5].y,
-      bassBottom: rows[i + 9].y,
-      nextTop: rows[i + 10]?.y ?? rows[i + 9].y + (rows[1].y - rows[0].y) * 8,
-    })
-  }
-  const lyrics = []
-  for (const el of svg.querySelectorAll('text')) {
-    if (el.classList.contains('bass-clef-hint')) continue
-    const y = parseFloat(el.getAttribute('y'))
-    const label = el.textContent.replace(/\s+/g, '')
-    if (!Number.isFinite(y) || !/[\u4e00-\u9fff]/.test(label) || label.length > 8) continue
-    lyrics.push({ el, y })
-  }
-  const median = (values) => {
-    if (!values.length) return null
-    const sorted = values.slice().sort((a, b) => a - b)
-    return sorted[Math.floor(sorted.length / 2)]
-  }
-  // 基线在字心下方。字心取字框上沿到基线的中点，不含基线以下的空白。
-  const shifts = []
-  for (const item of lyrics) {
-    const box = item.el.getBBox()
-    const top = Math.min(box.y, item.y)
-    if (!(item.y > top)) continue
-    shifts.push(item.y - (top + item.y) / 2)
-  }
-  const shift = median(shifts) ?? 0
-  for (const sys of systems) {
-    const midpoint = (sys.trebleBottom + sys.bassTop) / 2
-    const target = midpoint + shift
-    for (const item of lyrics) {
-      const between = item.y > sys.trebleBottom + 1 && item.y < sys.bassTop - 1
-      const below = item.y > sys.bassBottom + 1 && item.y < sys.nextTop - 2
-      if (!between && !below) continue
-      item.el.setAttribute('y', String(target))
-      item.y = target
+/** 一个音符里指定谱表是否带歌词。谱表号和歌词之间可以有符干、连梁。 */
+function xmlStaffHasLyrics(xml, staffNum) {
+  const staff = new RegExp(`<staff>\\s*${staffNum}\\s*</staff>`, 'i')
+  return String(xml || '')
+    .split(/<\/note>/i)
+    .some((note) => staff.test(note) && /<lyric\b/i.test(note))
+}
+
+function finiteNum(value) {
+  const n = Number(value)
+  return Number.isFinite(n) ? n : null
+}
+
+function medianNum(values) {
+  const nums = values.filter((n) => Number.isFinite(n)).sort((a, b) => a - b)
+  if (!nums.length) return null
+  return nums[Math.floor(nums.length / 2)]
+}
+
+function lyricEntriesOnStaffLine(staffLine) {
+  const entries = []
+  const measures = staffLine?.Measures || staffLine?.measures || []
+  for (const measure of measures) {
+    const staffEntries = measure?.staffEntries || measure?.StaffEntries || []
+    for (const staffEntry of staffEntries) {
+      const lyrics = staffEntry?.LyricsEntries || staffEntry?.lyricsEntries || []
+      for (const lyric of lyrics) {
+        const label = lyric?.GraphicalLabel || lyric?.graphicalLabel
+        const abs = label?.PositionAndShape?.AbsolutePosition
+        if (!label || finiteNum(abs?.y) == null) continue
+        const verse = Number(
+          lyric?.LyricsEntry?.VerseNumber ?? lyric?.lyricsEntry?.VerseNumber ?? 1
+        )
+        entries.push({ label, verse: Number.isFinite(verse) ? verse : 1 })
+      }
     }
   }
+  return entries
+}
+
+/** 基线在字心下方。用字高的一半把字心放到两行谱表正中。 */
+function lyricBaselineDrop(label) {
+  const height = finiteNum(label?.PositionAndShape?.Size?.height)
+  return height != null && height > 0 ? height * 0.42 : 0.8
+}
+
+/**
+ * 双手谱里，高音和低音的歌词画到同一行，落在高音第 1 线与低音第 5 线正中。
+ * 只有一行谱表有词时不动。改的是排版坐标，画布和矢量都在随后重画时用上。
+ * @returns {boolean} 是否改过坐标，需要重画
+ */
+function alignGrandStaffLyrics(osmd) {
+  const graphic = osmd?.graphic || osmd?.GraphicSheet
+  const pages = graphic?.MusicPages || graphic?.musicPages || []
+  const systems = pages.flatMap((page) => page?.MusicSystems || page?.musicSystems || [])
+  const grand = systems
+    .map((system) => system?.StaffLines || system?.staffLines || [])
+    .filter((lines) => lines.length >= 2)
+  const trebleHasLyrics = grand.some((lines) => lyricEntriesOnStaffLine(lines[0]).length)
+  const bassHasLyrics = grand.some((lines) => lyricEntriesOnStaffLine(lines[1]).length)
+  if (!trebleHasLyrics || !bassHasLyrics) return false
+  let moved = false
+  for (const system of systems) {
+    const staffLines = system?.StaffLines || system?.staffLines || []
+    if (staffLines.length < 2) continue
+    const groups = staffLines.map((line) => lyricEntriesOnStaffLine(line))
+    if (!groups.some((group) => group.length)) continue
+    const sysY = finiteNum(system?.PositionAndShape?.AbsolutePosition?.y)
+    const trebleY = finiteNum(staffLines[0]?.PositionAndShape?.RelativePosition?.y)
+    const bassY = finiteNum(staffLines[1]?.PositionAndShape?.RelativePosition?.y)
+    const trebleH = finiteNum(staffLines[0]?.StaffHeight ?? staffLines[0]?.staffHeight) ?? 4
+    if (sysY == null || trebleY == null || bassY == null) continue
+    const trebleBottom = sysY + trebleY + trebleH
+    const bassTop = sysY + bassY
+    const drop = medianNum(groups.flat().map((item) => lyricBaselineDrop(item.label))) ?? 0.8
+    const target = (trebleBottom + bassTop) / 2 + drop
+    staffLines.forEach((staffLine, index) => {
+      const group = groups[index]
+      if (!group.length) return
+      const firstVerse = group.filter((item) => item.verse <= 1)
+      const sample = firstVerse.length ? firstVerse : group
+      const current = medianNum(
+        sample.map((item) => finiteNum(item.label.PositionAndShape.AbsolutePosition.y))
+      )
+      if (current == null) return
+      const delta = target - current
+      if (Math.abs(delta) < 0.05) return
+      shiftStaffLyricLine(staffLine, group, delta)
+      moved = true
+    })
+  }
+  return moved
+}
+
+function shiftPoint(point, dy) {
+  if (point && Number.isFinite(point.y)) point.y += dy
+}
+
+function shiftStaffLyricLine(staffLine, group, delta) {
+  for (const item of group) {
+    const shape = item.label.PositionAndShape
+    shiftPoint(shape?.AbsolutePosition, delta)
+    shiftPoint(shape?.RelativePosition, delta)
+  }
+  const dashes = staffLine?.LyricsDashes || staffLine?.lyricsDashes || []
+  for (const dash of dashes) {
+    const shape = dash?.PositionAndShape
+    shiftPoint(shape?.AbsolutePosition, delta)
+    shiftPoint(shape?.RelativePosition, delta)
+  }
+  // 第一次绘制会把延音线改成绝对坐标。重画前改回相对坐标，并加上同一行的位移。
+  const staffAbs = staffLine?.PositionAndShape?.AbsolutePosition
+  const lines = staffLine?.LyricLines || staffLine?.lyricLines || []
+  for (const line of lines) {
+    if (!line?.start || !line?.end || !staffAbs) continue
+    line.start.x -= staffAbs.x
+    line.end.x -= staffAbs.x
+    line.start.y -= staffAbs.y
+    line.end.y -= staffAbs.y
+    line.start.y += delta
+    line.end.y += delta
+  }
+}
+
+function redrawOsmdSheet(osmd) {
+  const drawer = osmd?.drawer
+  const graphic = osmd?.graphic || osmd?.GraphicSheet
+  if (!drawer || !graphic || typeof drawer.drawSheet !== 'function') return
+  if (typeof drawer.clear === 'function') drawer.clear()
+  drawer.drawSheet(graphic)
 }
 
 function normalizeTitleText(text) {
